@@ -12,9 +12,11 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -186,7 +188,8 @@ public class DrawRateLimitService {
         private RateLimitKey {
             clientIp = Objects.toString(clientIp, "");
             contentCode = Objects.toString(contentCode, "");
-            invitationCode = Objects.toString(invitationCode, "");
+            invitationCode = invitationCode == null ? ""
+                    : UUID.nameUUIDFromBytes(invitationCode.getBytes(StandardCharsets.UTF_8)).toString();
         }
     }
 

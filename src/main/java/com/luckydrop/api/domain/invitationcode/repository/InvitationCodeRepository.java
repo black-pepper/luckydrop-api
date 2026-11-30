@@ -31,6 +31,20 @@ public interface InvitationCodeRepository extends JpaRepository<InvitationCode, 
             """)
     Optional<InvitationCode> findByIdWithContentAndUser(@Param("invitationCodeId") Long invitationCodeId);
 
+    @Query("""
+            SELECT c.id FROM InvitationCode ic JOIN ic.content c
+            WHERE ic.id = :id AND c.type = com.luckydrop.api.domain.content.entity.ContentType.MESSAGEBOX
+            """)
+    Optional<Long> findMessageContentIdByInvitationId(@Param("id") Long id);
+
+    Optional<InvitationCode> findByContentIdAndId(Long contentId, Long id);
+
+    Optional<InvitationCode> findByContentIdAndCode(Long contentId, String code);
+
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM invitation_codes WHERE content_id = :contentId AND code = :code)",
+            nativeQuery = true)
+    boolean existsIncludingDeleted(@Param("contentId") Long contentId, @Param("code") String code);
+
     boolean existsByContentIdAndCodeAndDeletedAtIsNull(Long contentId, String code);
 
     @Query("""

@@ -2,6 +2,9 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.MessageEventException;
+import com.luckydrop.api.domain.content.entity.ContentType;
+import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
@@ -24,6 +27,7 @@ import java.util.Random;
 public class DrawService {
 
     private final InvitationCodeRepository invitationCodeRepository;
+    private final ContentRepository contentRepository;
     private final DrawResultRepository drawResultRepository;
     private final DrawAvailabilityService drawAvailabilityService;
     private final ParticipationHistoryService participationHistoryService;
@@ -31,12 +35,17 @@ public class DrawService {
 
     @Transactional
     public DrawResponse draw(DrawRequest request) {
+        if (contentRepository.existsByCodeAndType(request.getContentCode(), ContentType.MESSAGEBOX)) {
+            throw new MessageEventException(ErrorCode.CONTENT_TYPE_INVALID);
+        }
+
         InvitationCode invitationCode = invitationCodeRepository.findByContentCodeAndCodeWithLock(
                         request.getContentCode(),
                         request.getInvitationCode()
                 )
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
 
+        invitationCode.getContent().requireRewardType();
         validateInvitationCode(invitationCode);
 
         List<Reward> availableRewards = drawAvailabilityService.findAvailableRewards(invitationCode, true);

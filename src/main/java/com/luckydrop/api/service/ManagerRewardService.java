@@ -129,6 +129,7 @@ public class ManagerRewardService {
                     if (content.getUser() == null || !content.getUser().getId().equals(currentUserId)) {
                         throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
                     }
+                    content.requireRewardType();
                     return content;
                 })
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
@@ -148,6 +149,7 @@ public class ManagerRewardService {
                             || !reward.getContent().getUser().getId().equals(currentUserId)) {
                         throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
                     }
+                    reward.getContent().requireRewardType();
                     return reward;
                 })
                 .orElseThrow(() -> new DrawEventException(ErrorCode.REWARD_NOT_FOUND));

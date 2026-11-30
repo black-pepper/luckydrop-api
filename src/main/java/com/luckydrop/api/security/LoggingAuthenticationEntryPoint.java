@@ -2,10 +2,12 @@ package com.luckydrop.api.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.MessageApiRequest;
 import com.luckydrop.api.common.response.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.AuthenticationException;
@@ -34,6 +36,10 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
             HttpServletResponse response,
             AuthenticationException authException
     ) throws IOException {
+        boolean messageApi = MessageApiRequest.matches(request);
+        if (messageApi) {
+            response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        }
         boolean isIoFailure = authException instanceof AuthenticationServiceException
                 && hasCause(authException, IOException.class);
 
@@ -43,10 +49,14 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
                     request.getRequestURI(),
                     authException);
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            if (messageApi) {
+                response.setHeader(HttpHeaders.RETRY_AFTER, "1");
+            }
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
-                    ApiResponse.fail("인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.")));
+                    messageApi ? ApiResponse.fail(ErrorCode.MESSAGE_RETRYABLE)
+                            : ApiResponse.fail("인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.")));
             return;
         }
 
@@ -60,7 +70,7 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
-                    ApiResponse.fail(ErrorCode.TOKEN_EXPIRED.getMessage())));
+                    messageApi ? ApiResponse.fail(ErrorCode.TOKEN_EXPIRED) : ApiResponse.fail(ErrorCode.TOKEN_EXPIRED.getMessage())));
             return;
         }
 
@@ -73,7 +83,8 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.getWriter().write(OBJECT_MAPPER.writeValueAsString(ApiResponse.fail("인증 정보가 없습니다.")));
+        response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
+                messageApi ? ApiResponse.fail(ErrorCode.UNAUTHORIZED) : ApiResponse.fail("인증 정보가 없습니다.")));
     }
 
     private static boolean hasCause(Throwable throwable, Class<? extends Throwable> type) {

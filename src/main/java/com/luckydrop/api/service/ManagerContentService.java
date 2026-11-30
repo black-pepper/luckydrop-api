@@ -2,6 +2,7 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.dto.ManagerContentCreateRequest;
 import com.luckydrop.api.domain.content.dto.ManagerContentDeleteResponse;
 import com.luckydrop.api.domain.content.dto.ManagerContentDetailResponse;
@@ -31,7 +32,11 @@ public class ManagerContentService {
     public ManagerContentResponse create(ManagerContentCreateRequest request) {
         ContentType type = request.getType();
         User user = currentUserService.getCurrentUserEntity();
-        validatePeriod(request.getStartAt(), request.getEndAt());
+        if (type == ContentType.MESSAGEBOX) {
+            validateMessageContent(request);
+        } else {
+            validatePeriod(request.getStartAt(), request.getEndAt());
+        }
 
         Content content = new Content(
                 generateUniqueCode(),
@@ -65,6 +70,10 @@ public class ManagerContentService {
     public ManagerContentResponse update(String contentCode, ManagerContentUpdateRequest request) {
         Content content = getOwnedUpdatableContent(contentCode);
         ContentType type = request.getType();
+        content.requireRewardType();
+        if (type == ContentType.MESSAGEBOX) {
+            throw new MessageEventException(ErrorCode.CONTENT_TYPE_INVALID);
+        }
         User user = currentUserService.getCurrentUserEntity();
         validatePeriod(request.getStartAt(), request.getEndAt());
 
@@ -77,6 +86,7 @@ public class ManagerContentService {
     @Transactional
     public ManagerContentDeleteResponse delete(String contentCode) {
         Content content = getOwnedUpdatableContent(contentCode);
+        content.requireRewardType();
         content.delete();
         return new ManagerContentDeleteResponse(content.getCode());
     }
@@ -92,7 +102,7 @@ public class ManagerContentService {
     }
 
     private Content getOwnedUpdatableContent(String contentCode) {
-        Content content = contentRepository.findByCodeWithUser(contentCode)
+        Content content = contentRepository.findByCodeForUpdate(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
 
         if (!isOwnedByCurrentUser(content)) {
@@ -107,6 +117,21 @@ public class ManagerContentService {
     private boolean isOwnedByCurrentUser(Content content) {
         User currentUser = currentUserService.getCurrentUserEntity();
         return content.getUser() != null && content.getUser().getId().equals(currentUser.getId());
+    }
+
+    private void validateMessageContent(ManagerContentCreateRequest request) {
+        if (request.getTitle() == null || request.getTitle().isBlank()) {
+            throw new MessageEventException(ErrorCode.VALIDATION_FAILED, "title", "콘텐츠 제목을 입력해주세요.");
+        }
+        if (request.getDescription() == null || request.getDescription().isBlank()) {
+            throw new MessageEventException(ErrorCode.VALIDATION_FAILED, "description", "참여 질문을 입력해주세요.");
+        }
+        OffsetDateTime startAt = request.getStartAt();
+        OffsetDateTime endAt = request.getEndAt();
+        if (startAt != null && endAt != null && !startAt.isBefore(endAt)) {
+            throw new MessageEventException(ErrorCode.CONTENT_PERIOD_INVALID,
+                    "endAt", ErrorCode.CONTENT_PERIOD_INVALID.getMessage());
+        }
     }
 
     private void validatePeriod(OffsetDateTime startAt, OffsetDateTime endAt) {

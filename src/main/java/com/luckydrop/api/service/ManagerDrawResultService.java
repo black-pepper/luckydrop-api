@@ -50,6 +50,7 @@ public class ManagerDrawResultService {
         if (!isOwnedByCurrentUser(drawResult.getContent())) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
+        drawResult.getContent().requireRewardType();
         return drawResult;
     }
 
@@ -60,6 +61,7 @@ public class ManagerDrawResultService {
         if (content.isDeleted() || !isOwnedByCurrentUser(content)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
+        content.requireRewardType();
         return content;
     }
 
