@@ -163,8 +163,15 @@ class MessageApiIntegrationTest {
 
         String messagePath = code + "/messages/" + firstId;
         assertError(mvc.perform(get(MANAGE + "/" + messagePath)).andReturn(), 401, "UNAUTHORIZED");
-        assertError(mvc.perform(auth(get(MANAGE + "/" + messagePath), createIdentity())).andReturn(),
+        String visitor = createIdentity();
+        assertError(mvc.perform(auth(get(MANAGE + "/" + messagePath), visitor)).andReturn(),
                 404, "CONTENT_NOT_FOUND");
+        assertThat(status(mvc.perform(auth(get(MANAGE + "/" + code), visitor)).andReturn())).isEqualTo(404);
+        assertThat(data(ok(mvc.perform(auth(get(MANAGE), visitor)).andReturn())).isEmpty()).isTrue();
+        assertThat(status(mvc.perform(auth(get(INVITATIONS).param("contentCode", code), visitor)).andReturn()))
+                .isEqualTo(403);
+        assertThat(status(mvc.perform(auth(get(INVITATIONS + "/" + invitationId), visitor)).andReturn()))
+                .isEqualTo(403);
         String otherEvent = event("MESSAGEBOX", null, null);
         assertError(manageGet(otherEvent + "/messages/" + firstId), 404, "MESSAGE_NOT_FOUND");
         assertError(access(otherEvent, INVITE), 404, "CODE_NOT_FOUND");

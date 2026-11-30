@@ -58,12 +58,12 @@ public class ManagerContentService {
 
     @Transactional(readOnly = true)
     public List<ManagerContentResponse> getContents() {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
-
-        return contentRepository.findAllActiveByUserIdWithUser(currentUserId)
-                .stream()
-                .map(ManagerContentResponse::new)
-                .toList();
+        return currentUserService.findCurrentUserEntity()
+                .map(user -> contentRepository.findAllActiveByUserIdWithUser(user.getId())
+                        .stream()
+                        .map(ManagerContentResponse::new)
+                        .toList())
+                .orElseGet(List::of);
     }
 
     @Transactional
@@ -115,6 +115,11 @@ public class ManagerContentService {
     }
 
     private boolean isOwnedByCurrentUser(Content content) {
+        if (content.isMessageBox()) {
+            return currentUserService.findCurrentUserEntity()
+                    .filter(user -> content.getUser() != null && content.getUser().getId().equals(user.getId()))
+                    .isPresent();
+        }
         User currentUser = currentUserService.getCurrentUserEntity();
         return content.getUser() != null && content.getUser().getId().equals(currentUser.getId());
     }

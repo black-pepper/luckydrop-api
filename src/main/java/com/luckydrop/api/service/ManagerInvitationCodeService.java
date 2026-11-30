@@ -13,6 +13,7 @@ import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeResponse;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeUpdateRequest;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
+import com.luckydrop.api.domain.user.entity.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -179,7 +180,9 @@ public class ManagerInvitationCodeService {
     }
 
     private Content validateOwner(Content content) {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
+        Long currentUserId = content.isMessageBox()
+                ? currentUserService.findCurrentUserEntity().map(User::getId).orElse(null)
+                : currentUserService.getCurrentUserEntity().getId();
         if (content.isDeleted()) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
@@ -190,19 +193,15 @@ public class ManagerInvitationCodeService {
     }
 
     private InvitationCode getOwnedInvitationCode(Long invitationCodeId) {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
         return invitationCodeRepository.findByIdWithContentAndUser(invitationCodeId)
                 .map(invitationCode -> {
                     if (invitationCode.isDeleted()) {
                         throw new DrawEventException(ErrorCode.DRAW_CODE_NOT_FOUND);
                     }
-                    if (invitationCode.getContent() == null || invitationCode.getContent().isDeleted()) {
+                    if (invitationCode.getContent() == null) {
                         throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
                     }
-                    if (invitationCode.getContent().getUser() == null
-                            || !invitationCode.getContent().getUser().getId().equals(currentUserId)) {
-                        throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
-                    }
+                    validateOwner(invitationCode.getContent());
                     return invitationCode;
                 })
                 .orElseThrow(() -> new DrawEventException(ErrorCode.DRAW_CODE_NOT_FOUND));
