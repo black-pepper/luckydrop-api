@@ -2,7 +2,6 @@ package com.luckydrop.api.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageApiRequest;
 import com.luckydrop.api.common.response.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -36,55 +35,42 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
             HttpServletResponse response,
             AuthenticationException authException
     ) throws IOException {
-        boolean messageApi = MessageApiRequest.matches(request);
-        if (messageApi) {
-            response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        }
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         boolean isIoFailure = authException instanceof AuthenticationServiceException
                 && hasCause(authException, IOException.class);
 
         if (isIoFailure) {
-            log.error("JWKS retrieval failed. method={}, uri={}",
-                    request.getMethod(),
-                    request.getRequestURI(),
-                    authException);
+            log.error("JWKS retrieval failed");
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
-            if (messageApi) {
-                response.setHeader(HttpHeaders.RETRY_AFTER, "1");
-            }
+            response.setHeader(HttpHeaders.RETRY_AFTER, "1");
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
-                    messageApi ? ApiResponse.fail(ErrorCode.MESSAGE_RETRYABLE)
-                            : ApiResponse.fail("인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.")));
+                    ApiResponse.fail(ErrorCode.MESSAGE_RETRYABLE, "인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.", null)));
             return;
         }
 
         if (hasMessageContaining(authException, "expired")) {
             if (logFailure) {
-                log.warn("Token expired. method={}, uri={}",
-                        request.getMethod(),
-                        request.getRequestURI());
+                log.warn("Token expired");
             }
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
-                    messageApi ? ApiResponse.fail(ErrorCode.TOKEN_EXPIRED) : ApiResponse.fail(ErrorCode.TOKEN_EXPIRED.getMessage())));
+                    ApiResponse.fail(ErrorCode.TOKEN_EXPIRED)));
             return;
         }
 
         if (logFailure) {
-            log.warn("Authentication failed. method={}, uri={}",
-                    request.getMethod(),
-                    request.getRequestURI());
+            log.warn("Authentication failed");
         }
 
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
-                messageApi ? ApiResponse.fail(ErrorCode.UNAUTHORIZED) : ApiResponse.fail("인증 정보가 없습니다.")));
+                ApiResponse.fail(ErrorCode.UNAUTHORIZED)));
     }
 
     private static boolean hasCause(Throwable throwable, Class<? extends Throwable> type) {

@@ -34,7 +34,11 @@ public class ApiResponse<T> {
     }
 
     public static <T> ApiResponse<T> fail(ErrorCode errorCode, Map<String, String> fieldErrors) {
-        return new ApiResponse<>(false, null, errorCode.getMessage(), errorCode, fieldErrors);
+        return fail(errorCode, errorCode.getMessage(), fieldErrors);
+    }
+
+    public static <T> ApiResponse<T> fail(ErrorCode errorCode, String message, Map<String, String> fieldErrors) {
+        return new ApiResponse<>(false, null, message, errorCode, fieldErrors);
     }
 
     public static <T> ApiResponse<T> fail(String message) {

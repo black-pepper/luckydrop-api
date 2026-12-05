@@ -21,6 +21,8 @@ import java.util.List;
 
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -35,6 +37,17 @@ class InquiryControllerTest {
 
     @MockitoBean
     private InquiryService inquiryService;
+
+    @Test
+    void validationUsesSafeFieldMessageInCommonEnvelope() throws Exception {
+        mockMvc.perform(post("/inquiries").contentType("application/json")
+                        .content("{\"type\":\"BUG\",\"content\":\"private body\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.message").value("문의 제목을 입력해주세요."))
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors.title").value("문의 제목을 입력해주세요."));
+    }
 
     @Test
     void 내_문의_목록을_조회한다() throws Exception {

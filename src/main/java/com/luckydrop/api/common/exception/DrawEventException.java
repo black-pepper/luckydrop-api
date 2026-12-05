@@ -1,9 +1,12 @@
 package com.luckydrop.api.common.exception;
 
+import java.util.Map;
+
 public class DrawEventException extends RuntimeException {
 
     private final ErrorCode errorCode;
     private final Long retryAfterSeconds;
+    private final Map<String, String> fieldErrors;
 
     public DrawEventException(ErrorCode errorCode) {
         this(errorCode, null);
@@ -14,9 +17,18 @@ public class DrawEventException extends RuntimeException {
     }
 
     public DrawEventException(ErrorCode errorCode, Long retryAfterSeconds) {
+        this(errorCode, retryAfterSeconds, null);
+    }
+
+    protected DrawEventException(ErrorCode errorCode, Long retryAfterSeconds, Map<String, String> fieldErrors) {
         super(errorCode.getMessage());
         this.errorCode = errorCode;
         this.retryAfterSeconds = retryAfterSeconds;
+        this.fieldErrors = fieldErrors;
+    }
+
+    public Map<String, String> getFieldErrors() {
+        return fieldErrors;
     }
 
     public ErrorCode getErrorCode() {

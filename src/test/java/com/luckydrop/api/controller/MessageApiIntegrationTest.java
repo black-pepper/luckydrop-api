@@ -294,7 +294,7 @@ class MessageApiIntegrationTest {
             MvcResult absent = mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
                     .param("invitationCode", "invalid")).andReturn();
             assertThat(status(absent)).isEqualTo(404);
-            assertThat(body(absent).has("errorCode")).isFalse();
+            assertThat(body(absent).path("errorCode").asString()).isEqualTo("CODE_NOT_FOUND");
             assertThat(data(ok(mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
                     .param("invitationCode", INVITE)).andReturn())).path("remainingCount").asInt()).isEqualTo(2);
         }
