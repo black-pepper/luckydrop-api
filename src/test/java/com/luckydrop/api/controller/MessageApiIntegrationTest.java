@@ -116,10 +116,10 @@ class MessageApiIntegrationTest {
         long invitation = invite(bounded, INVITE, 1, null);
         time.set(START.minusNanos(1));
         assertThat(detail(bounded).path("submissionStatus").asString()).isEqualTo("SCHEDULED");
-        assertThat(data(ok(manageGet(bounded + "/message-summary"))).path("drawState").asString())
+        assertThat(data(ok(manageGet(bounded + "/messages/summary"))).path("drawState").asString())
                 .isEqualTo("NOT_STARTED");
         assertError(send(bounded, "entry"), 400, "CONTENT_NOT_STARTED");
-        assertError(managePost(bounded + "/message-draws"), 400, "CONTENT_NOT_STARTED");
+        assertError(managePost(bounded + "/messages/draw"), 400, "CONTENT_NOT_STARTED");
         assertThat(data(ok(access(bounded, INVITE))).path("submitted").asBoolean()).isFalse();
         assertThat(used(invitation)).isZero();
 
@@ -132,7 +132,7 @@ class MessageApiIntegrationTest {
         assertThat(detail(bounded).path("submissionStatus").asString()).isEqualTo("CLOSED");
         assertThat(data(ok(access(bounded, INVITE))).path("canRewrite").asBoolean()).isFalse();
         assertError(reset(bounded, messageId), 400, "CONTENT_EXPIRED");
-        assertThat(data(ok(managePost(bounded + "/message-draws"))).path("messageId").asLong())
+        assertThat(data(ok(managePost(bounded + "/messages/draw"))).path("messageId").asLong())
                 .isEqualTo(messageId);
 
         assertThat(detail(event("MESSAGEBOX", null, END)).path("submissionStatus").asString())
@@ -181,13 +181,13 @@ class MessageApiIntegrationTest {
         assertThat(managerMessage.path("drawn").asBoolean()).isFalse();
         assertThat(managerMessage.path("drawnAt").isNull()).isTrue();
         assertThat(data(ok(manageGet(code + "/messages"))).size()).isEqualTo(1);
-        assertThat(data(ok(manageGet(code + "/message-summary"))).path("unopenedCount").asLong()).isEqualTo(1);
+        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("unopenedCount").asLong()).isEqualTo(1);
 
         ok(manageDelete(messagePath));
         assertError(manageGet(messagePath), 404, "MESSAGE_NOT_FOUND");
         assertThat(data(ok(manageGet(code + "/messages"))).isEmpty()).isTrue();
-        assertThat(data(ok(manageGet(code + "/message-summary"))).path("receivedCount").asLong()).isZero();
-        assertError(managePost(code + "/message-draws"), 409, "NO_UNDRAWN_MESSAGE");
+        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("receivedCount").asLong()).isZero();
+        assertError(managePost(code + "/messages/draw"), 409, "NO_UNDRAWN_MESSAGE");
         assertThat(data(ok(access(code, "t-010_ab")))).isEqualTo(created);
         assertThat(used(invitationId)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, firstId)).isNull();
@@ -200,7 +200,7 @@ class MessageApiIntegrationTest {
         assertThat(secondId).isNotEqualTo(firstId);
         assertError(reset(code, firstId), 404, "MESSAGE_NOT_FOUND");
 
-        JsonNode drawn = data(ok(managePost(code + "/message-draws")));
+        JsonNode drawn = data(ok(managePost(code + "/messages/draw")));
         assertThat(drawn.path("messageId").asLong()).isEqualTo(secondId);
         assertThat(drawn.path("drawn").asBoolean()).isTrue();
         assertThat(drawn.path("body").asString()).isEqualTo("fresh text");
@@ -208,6 +208,93 @@ class MessageApiIntegrationTest {
         assertThat(data(ok(access(code, INVITE))).path("canRewrite").asBoolean()).isFalse();
         assertError(reset(code, secondId), 409, "MESSAGE_ALREADY_DRAWN");
         assertError(manageDelete(code + "/messages/" + secondId), 409, "MESSAGE_ALREADY_DRAWN");
+    }
+
+    @Test
+    void canonicalAndLegacyManagerPathsShareAuthenticationCachingAndBehavior() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        invite(code, INVITE, 1, null);
+        long messageId = data(ok(send(code, "private body"))).path("messageId").asLong();
+        String visitor = createIdentity();
+        String canonicalSummary = code + "/messages/summary";
+        String legacySummary = code + "/message-summary";
+        String canonicalDraw = code + "/messages/draw";
+        String legacyDraw = code + "/message-draws";
+
+        for (String path : List.of(canonicalSummary, legacySummary)) {
+            assertError(mvc.perform(get(MANAGE + "/" + path)).andReturn(), 401, "UNAUTHORIZED");
+            assertError(mvc.perform(auth(get(MANAGE + "/" + path), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        }
+        for (String path : List.of(canonicalDraw, legacyDraw)) {
+            assertError(mvc.perform(post(MANAGE + "/" + path)).andReturn(), 401, "UNAUTHORIZED");
+            assertError(mvc.perform(auth(post(MANAGE + "/" + path), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        }
+        MvcResult canonical = ok(manageGet(canonicalSummary));
+        MvcResult legacy = ok(manageGet(legacySummary));
+        assertThat(body(canonical)).isEqualTo(body(legacy));
+        assertThat(canonical.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(legacy.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(data(canonical).path("receivedCount").asLong()).isEqualTo(1);
+        assertThat(data(ok(manageGet(code + "/messages/" + messageId))).path("messageId").asLong()).isEqualTo(messageId);
+        MvcResult drawn = ok(managePost(canonicalDraw));
+        assertThat(drawn.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(data(drawn).path("messageId").asLong()).isEqualTo(messageId);
+        MvcResult canonicalEmpty = managePost(canonicalDraw);
+        MvcResult legacyEmpty = managePost(legacyDraw);
+        assertError(canonicalEmpty, 409, "NO_UNDRAWN_MESSAGE");
+        assertError(legacyEmpty, 409, "NO_UNDRAWN_MESSAGE");
+        assertThat(body(canonicalEmpty)).isEqualTo(body(legacyEmpty));
+
+        String second = event("MESSAGEBOX", null, null);
+        invite(second, INVITE, 1, null);
+        long secondId = data(ok(send(second, "legacy draw"))).path("messageId").asLong();
+        MvcResult legacyDrawn = ok(managePost(second + "/message-draws"));
+        assertThat(legacyDrawn.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(data(legacyDrawn).path("messageId").asLong()).isEqualTo(secondId);
+        assertThat(data(legacyDrawn).path("body").asString()).isEqualTo("legacy draw");
+    }
+
+    @Test
+    void participantCanonicalAndLegacyPathsSharePublicBehaviorAndCachePolicy() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        invite(code, INVITE, 1, null);
+        MvcResult canonicalVerify = ok(access(code, INVITE));
+        MvcResult legacyVerify = ok(participantPost(code + "/message-access", Map.of("invitationCode", INVITE)));
+        assertThat(body(canonicalVerify)).isEqualTo(body(legacyVerify));
+        for (MvcResult result : List.of(canonicalVerify, legacyVerify)) {
+            assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        }
+        MvcResult legacySubmitted = ok(participantPost(code + "/my-message", Map.of("invitationCode", INVITE, "body", "private")));
+        assertThat(legacySubmitted.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        long firstId = data(legacySubmitted).path("messageId").asLong();
+        assertError(send(code, "duplicate"), 409, "MESSAGE_ALREADY_SUBMITTED");
+        MvcResult canonicalReset = ok(reset(code, firstId));
+        assertThat(canonicalReset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        MvcResult canonicalSubmit = ok(send(code, "second"));
+        assertThat(canonicalSubmit.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        long secondId = data(canonicalSubmit).path("messageId").asLong();
+        MvcResult legacyReset = ok(participantPost(code + "/my-message/reset", Map.of("invitationCode", INVITE, "messageId", secondId)));
+        assertThat(legacyReset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(body(legacyReset)).isEqualTo(body(canonicalReset));
+        MvcResult invalidCanonical = participantPost(code + "/messages/verify", Map.of("invitationCode", "invalid"));
+        MvcResult invalidLegacy = participantPost(code + "/message-access", Map.of("invitationCode", "invalid"));
+        assertError(invalidCanonical, 404, "CODE_NOT_FOUND");
+        assertError(invalidLegacy, 404, "CODE_NOT_FOUND");
+        assertThat(body(invalidCanonical)).isEqualTo(body(invalidLegacy));
+    }
+
+    @Test
+    void legacyAndCanonicalParticipantWritesShareRateLimit() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        invite(code, INVITE, 1, null);
+        for (int i = 0; i < 10; i++) {
+            String path = i % 2 == 0 ? "/messages/reset" : "/my-message/reset";
+            assertError(participantPost(code + path, Map.of("invitationCode", INVITE, "messageId", 999999L)),
+                    404, "MESSAGE_NOT_FOUND");
+        }
+        MvcResult limited = participantPost(code + "/my-message", Map.of("invitationCode", INVITE, "body", "entry"));
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
     }
 
     @Test
@@ -220,9 +307,9 @@ class MessageApiIntegrationTest {
         String raw = """
                 {"invitationCode":"T-010_AB","body":23}
                 """;
-        assertError(mvc.perform(json(post(DRAW + code + "/my-message"), raw)).andReturn(),
+        assertError(mvc.perform(json(post(DRAW + code + "/messages"), raw)).andReturn(),
                 400, "VALIDATION_FAILED");
-        assertError(mvc.perform(json(post(DRAW + code + "/my-message"),
+        assertError(mvc.perform(json(post(DRAW + code + "/messages"),
                         "{\"invitationCode\":\"T-010_AB\",\"body\":\"\\uD800\"}")).andReturn(),
                 400, "VALIDATION_FAILED");
         assertThat(used(invitation)).isZero();
@@ -290,7 +377,7 @@ class MessageApiIntegrationTest {
             assertThat(detail(rewardCode).has("submissionStatus")).isFalse();
             assertError(updateContent(rewardCode, "MESSAGEBOX"), 400, "CONTENT_TYPE_INVALID");
             assertError(access(rewardCode, INVITE), 400, "CONTENT_TYPE_INVALID");
-            assertError(manageGet(rewardCode + "/message-summary"), 400, "CONTENT_TYPE_INVALID");
+            assertError(manageGet(rewardCode + "/messages/summary"), 400, "CONTENT_TYPE_INVALID");
             MvcResult absent = mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
                     .param("invitationCode", "invalid")).andReturn();
             assertThat(status(absent)).isEqualTo(404);
@@ -303,10 +390,21 @@ class MessageApiIntegrationTest {
     @Test
     void openApiListsMessageOperationsAndRateLimitReturnsSafeRetryInfo() throws Exception {
         JsonNode spec = body(ok(mvc.perform(get("/v3/api-docs")).andReturn()));
-        assertThat(spec.path("paths").path(DRAW + "{contentCode}/message-access")
+        assertThat(spec.path("paths").path(DRAW + "{contentCode}/messages/verify")
                 .path("post").path("operationId").asString()).isEqualTo("verifyMessageAccess");
-        assertThat(spec.path("paths").path(MANAGE + "/{contentCode}/message-draws")
+        assertThat(spec.path("paths").path(DRAW + "{contentCode}/messages")
+                .path("post").path("operationId").asString()).isEqualTo("submitMessage");
+        assertThat(spec.path("paths").path(DRAW + "{contentCode}/messages/reset")
+                .path("post").path("operationId").asString()).isEqualTo("resetMessageSubmission");
+        for (String legacy : List.of("/message-access", "/my-message", "/my-message/reset")) {
+            assertThat(spec.path("paths").has(DRAW + "{contentCode}" + legacy)).isFalse();
+        }
+        assertThat(spec.path("paths").path(MANAGE + "/{contentCode}/messages/draw")
                 .path("post").path("security").get(0).has("bearerAuth")).isTrue();
+        assertThat(spec.path("paths").path(MANAGE + "/{contentCode}/messages/summary")
+                .path("get").path("operationId").asString()).isEqualTo("getMessageSummary");
+        assertThat(spec.path("paths").has(MANAGE + "/{contentCode}/message-summary")).isFalse();
+        assertThat(spec.path("paths").has(MANAGE + "/{contentCode}/message-draws")).isFalse();
         assertThat(spec.path("components").path("schemas").path("ParticipantContentDetailResponse")
                 .path("properties").has("submissionStatus")).isTrue();
         assertThat(spec.path("components").path("schemas").path("MessageSubmitRequest")
@@ -315,7 +413,8 @@ class MessageApiIntegrationTest {
         String code = event("MESSAGEBOX", null, null);
         invite(code, INVITE, 1, null);
         for (int i = 0; i < 10; i++) {
-            ok(access(code, i % 2 == 0 ? INVITE : " t-010_ab "));
+            ok(i % 2 == 0 ? access(code, INVITE)
+                    : participantPost(code + "/message-access", Map.of("invitationCode", " t-010_ab ")));
         }
         MvcResult limited = access(code, INVITE);
         assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
@@ -329,10 +428,10 @@ class MessageApiIntegrationTest {
         assertThat(race(() -> send(code, "one"), () -> send(code, "two")))
                 .extracting(this::status).containsExactlyInAnyOrder(200, 409);
         assertThat(used(invitation)).isEqualTo(1);
-        assertThat(data(ok(manageGet(code + "/message-summary"))).path("receivedCount").asLong()).isEqualTo(1);
-        assertThat(race(() -> managePost(code + "/message-draws"), () -> managePost(code + "/message-draws")))
+        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("receivedCount").asLong()).isEqualTo(1);
+        assertThat(race(() -> managePost(code + "/messages/draw"), () -> managePost(code + "/messages/draw")))
                 .extracting(this::status).containsExactlyInAnyOrder(200, 409);
-        assertThat(data(ok(manageGet(code + "/message-summary"))).path("unopenedCount").asLong()).isZero();
+        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("unopenedCount").asLong()).isZero();
     }
 
     @Test
@@ -349,13 +448,13 @@ class MessageApiIntegrationTest {
         long deletedId = data(ok(send(deleteWins, "remove"))).path("messageId").asLong();
         raceBehindOwnerLock(deleteWins,
                 () -> manageDelete(deleteWins + "/messages/" + deletedId),
-                () -> managePost(deleteWins + "/message-draws"), 409, "NO_UNDRAWN_MESSAGE");
+                () -> managePost(deleteWins + "/messages/draw"), 409, "NO_UNDRAWN_MESSAGE");
         assertThat(data(ok(access(deleteWins, INVITE))).path("canRewrite").asBoolean()).isTrue();
 
         String drawWins = event("MESSAGEBOX", null, null);
         long drawInvitation = invite(drawWins, INVITE, 1, null);
         long drawnId = data(ok(send(drawWins, "keep"))).path("messageId").asLong();
-        raceBehindOwnerLock(drawWins, () -> managePost(drawWins + "/message-draws"),
+        raceBehindOwnerLock(drawWins, () -> managePost(drawWins + "/messages/draw"),
                 () -> reset(drawWins, drawnId), 409, "MESSAGE_ALREADY_DRAWN");
         assertThat(used(drawInvitation)).isEqualTo(1);
         assertThat(data(ok(manageGet(drawWins + "/messages/" + drawnId))).path("drawn").asBoolean()).isTrue();
@@ -395,7 +494,7 @@ class MessageApiIntegrationTest {
         long invitation = invite(code, INVITE, 1, null);
         raceBehindOwnerLock(code, () -> {
             time.set(END);
-            return manageGet(code + "/message-summary");
+            return manageGet(code + "/messages/summary");
         }, () -> send(code, "too late"), 400, "CONTENT_EXPIRED");
         assertThat(used(invitation)).isZero();
     }
@@ -521,15 +620,15 @@ class MessageApiIntegrationTest {
     }
 
     private MvcResult access(String code, String invitation) throws Exception {
-        return participantPost(code + "/message-access", Map.of("invitationCode", invitation));
+        return participantPost(code + "/messages/verify", Map.of("invitationCode", invitation));
     }
 
     private MvcResult send(String code, String text) throws Exception {
-        return participantPost(code + "/my-message", Map.of("invitationCode", INVITE, "body", text));
+        return participantPost(code + "/messages", Map.of("invitationCode", INVITE, "body", text));
     }
 
     private MvcResult reset(String code, long messageId) throws Exception {
-        return participantPost(code + "/my-message/reset", Map.of("invitationCode", INVITE, "messageId", messageId));
+        return participantPost(code + "/messages/reset", Map.of("invitationCode", INVITE, "messageId", messageId));
     }
 
     private MvcResult participantPost(String path, Map<String, ?> fields) throws Exception {

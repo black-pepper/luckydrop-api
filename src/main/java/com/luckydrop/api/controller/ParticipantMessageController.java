@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/draw/contents/{contentCode}")
+@RequestMapping("/api/draw/contents/{contentCode}/messages")
 @RequiredArgsConstructor
 public class ParticipantMessageController {
 
@@ -30,7 +30,7 @@ public class ParticipantMessageController {
 
     @Operation(operationId = "verifyMessageAccess", summary = "메시지 초대 확인 및 제출 상태 조회",
             description = "초대 코드 사용 횟수를 차감하지 않는다. 기존 본문이나 삭제 여부는 응답하지 않는다.")
-    @PostMapping("/message-access")
+    @PostMapping("/verify")
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> getAccess(
             @PathVariable String contentCode, @Valid @RequestBody MessageAccessRequest request,
             HttpServletRequest httpRequest) {
@@ -40,7 +40,7 @@ public class ParticipantMessageController {
     }
 
     @Operation(operationId = "submitMessage", summary = "코드당 메시지 한 통 제출")
-    @PostMapping("/my-message")
+    @PostMapping
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> submit(
             @PathVariable String contentCode, @Valid @RequestBody MessageSubmitRequest request,
             HttpServletRequest httpRequest) {
@@ -51,7 +51,7 @@ public class ParticipantMessageController {
 
     @Operation(operationId = "resetMessageSubmission", summary = "제출 메시지 초기화",
             description = "접수 중에만 초대 코드와 일치하는 미추첨 메시지의 초기화를 허용한다.")
-    @PostMapping("/my-message/reset")
+    @PostMapping("/reset")
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> reset(
             @PathVariable String contentCode, @Valid @RequestBody MessageResetRequest request,
             HttpServletRequest httpRequest) {
