@@ -277,9 +277,20 @@ class MessageApiIntegrationTest {
         String code = event("MESSAGEBOX", null, null);
         String invalid = "x".repeat(101);
         for (int i = 0; i < 30; i++) {
-            assertError(access(code, invalid + i), 400, "VALIDATION_FAILED");
+            assertError(participantPostFrom(code + "/messages/verify", Map.of("invitationCode", invalid + i), "192.0.2.11"), 400, "VALIDATION_FAILED");
         }
-        MvcResult limited = access(code, invalid + "last");
+        MvcResult limited = participantPostFrom(code + "/messages/verify", Map.of("invitationCode", invalid + "last"), "192.0.2.11");
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
+    @Test
+    void invalidBeanValidationStillConsumesIpAndEventLimit() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        for (int i = 0; i < 30; i++) {
+            assertError(participantPostFrom(code + "/messages/verify", Map.of("invitationCode", " "), "192.0.2.12"), 400, "VALIDATION_FAILED");
+        }
+        MvcResult limited = participantPostFrom(code + "/messages/verify", Map.of("invitationCode", " "), "192.0.2.12");
         assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
         assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
     }
@@ -691,6 +702,13 @@ class MessageApiIntegrationTest {
 
     private MvcResult participantPost(String path, Map<String, ?> fields) throws Exception {
         return mvc.perform(json(post(DRAW + path), mapper.writeValueAsString(fields))).andReturn();
+    }
+
+    private MvcResult participantPostFrom(String path, Map<String, ?> fields, String address) throws Exception {
+        return mvc.perform(json(post(DRAW + path), mapper.writeValueAsString(fields)).with(request -> {
+            request.setRemoteAddr(address);
+            return request;
+        })).andReturn();
     }
 
     private MvcResult rewardDraw(String code) throws Exception {

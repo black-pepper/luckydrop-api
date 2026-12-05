@@ -15,6 +15,8 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.validation.BindException;
+import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -34,7 +36,8 @@ public class ParticipantMessageController {
     @PostMapping("/verify")
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> getAccess(
             @PathVariable String contentCode, @Valid @RequestBody MessageAccessRequest request,
-            HttpServletRequest httpRequest) {
+            BindingResult binding, HttpServletRequest httpRequest) throws BindException {
+        rejectInvalid(httpRequest, contentCode, binding);
         String invitationCode = normalizeInvitationCode(httpRequest, contentCode, request.invitationCode());
         drawRateLimitService.checkInvitationCodeRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.getAccess(contentCode, invitationCode));
@@ -44,7 +47,8 @@ public class ParticipantMessageController {
     @PostMapping
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> submit(
             @PathVariable String contentCode, @Valid @RequestBody MessageSubmitRequest request,
-            HttpServletRequest httpRequest) {
+            BindingResult binding, HttpServletRequest httpRequest) throws BindException {
+        rejectInvalid(httpRequest, contentCode, binding);
         String invitationCode = normalizeInvitationCode(httpRequest, contentCode, request.invitationCode());
         drawRateLimitService.checkExecuteRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.submit(contentCode, invitationCode, request.body()));
@@ -55,10 +59,18 @@ public class ParticipantMessageController {
     @PostMapping("/reset")
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> reset(
             @PathVariable String contentCode, @Valid @RequestBody MessageResetRequest request,
-            HttpServletRequest httpRequest) {
+            BindingResult binding, HttpServletRequest httpRequest) throws BindException {
+        rejectInvalid(httpRequest, contentCode, binding);
         String invitationCode = normalizeInvitationCode(httpRequest, contentCode, request.invitationCode());
         drawRateLimitService.checkExecuteRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.reset(contentCode, invitationCode, request.messageId()));
+    }
+
+    private void rejectInvalid(HttpServletRequest request, String contentCode, BindingResult binding) throws BindException {
+        if (binding.hasErrors()) {
+            drawRateLimitService.checkContentDetail(request, contentCode);
+            throw new BindException(binding);
+        }
     }
 
     private String normalizeInvitationCode(HttpServletRequest request, String contentCode, String code) {
