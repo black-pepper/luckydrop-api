@@ -23,6 +23,7 @@ public class DrawAvailabilityService {
     @Transactional(readOnly = true)
     public DrawStatus getDrawStatus(InvitationCode invitationCode) {
         Content content = invitationCode.getContent();
+        content.requireRewardType();
 
         if (content.isNotStartedYet()) {
             return DrawStatus.CONTENT_NOT_STARTED;
@@ -41,6 +42,7 @@ public class DrawAvailabilityService {
 
     @Transactional(readOnly = true)
     public List<Reward> findAvailableRewards(InvitationCode invitationCode, boolean withLock) {
+        invitationCode.getContent().requireRewardType();
         Set<Long> drawnRewardIds = drawResultRepository.findRewardIdsByDrawCodeId(invitationCode.getId());
         List<Reward> rewards = withLock
                 ? rewardRepository.findAllAvailableByContentIdWithLock(invitationCode.getContent().getId())

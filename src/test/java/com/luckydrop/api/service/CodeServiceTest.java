@@ -4,6 +4,7 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
+import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.dto.CodeVerifyResponse;
 import com.luckydrop.api.domain.invitationcode.dto.DrawStatus;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
@@ -37,6 +38,9 @@ class CodeServiceTest {
 
     @Mock
     private ParticipationHistoryService participationHistoryService;
+
+    @Mock
+    private ContentRepository contentRepository;
 
     @InjectMocks
     private CodeService codeService;

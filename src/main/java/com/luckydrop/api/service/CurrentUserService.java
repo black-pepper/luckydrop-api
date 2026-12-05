@@ -32,6 +32,11 @@ public class CurrentUserService {
         return getOrCreateUser(authId);
     }
 
+    @Transactional(readOnly = true)
+    public Optional<User> findCurrentUserEntity() {
+        return userRepository.findByAuthIdAndDeletedAtIsNull(currentUserAuthIdProvider.getCurrentAuthId());
+    }
+
     @Transactional
     public Optional<User> getCurrentUserEntityOptional() {
         return currentUserAuthIdProvider.getCurrentAuthIdOptional()

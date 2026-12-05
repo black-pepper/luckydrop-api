@@ -19,6 +19,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -67,14 +68,19 @@ public class DrawController {
         return ResponseEntity.ok(ApiResponse.ok(drawService.draw(request)));
     }
 
-    @Operation(summary = "참가자용 콘텐츠 상세 조회", description = "콘텐츠 코드만으로 참가자에게 공개 가능한 콘텐츠 상세 정보를 조회한다.")
+    @Operation(operationId = "getContentDetail", summary = "참가자용 콘텐츠 상세 조회", description = "콘텐츠 코드만으로 참가자에게 공개 가능한 콘텐츠 상세 정보를 조회한다.")
     @GetMapping("/contents/{contentCode}")
     public ResponseEntity<ApiResponse<ParticipantContentDetailResponse>> getContentDetail(
             HttpServletRequest httpServletRequest,
             @Parameter(description = "조회할 콘텐츠 코드", example = "CONTENT-001")
             @PathVariable String contentCode) {
         drawRateLimitService.checkContentDetail(httpServletRequest, contentCode);
-        return ResponseEntity.ok(ApiResponse.ok(contentService.getDetail(contentCode)));
+        ParticipantContentDetailResponse detail = contentService.getDetail(contentCode);
+        ResponseEntity.BodyBuilder response = ResponseEntity.ok();
+        if (detail.getSubmissionStatus() != null) {
+            response.cacheControl(CacheControl.noStore());
+        }
+        return response.body(ApiResponse.ok(detail));
     }
 
     @Operation(summary = "참가자 추첨 결과 조회", description = "콘텐츠 코드와 초대 코드를 함께 받아 해당 참가자의 추첨 결과 이력을 조회한다.")

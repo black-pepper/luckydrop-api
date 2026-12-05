@@ -3,6 +3,9 @@ package com.luckydrop.api.controller;
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.exception.GlobalExceptionHandler;
+import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
+import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.drawresult.dto.DrawRequest;
 import com.luckydrop.api.service.CodeService;
 import com.luckydrop.api.service.ContentService;
@@ -26,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -61,6 +65,8 @@ class DrawControllerTest {
 
     @Test
     void contentDetailChecksRateLimitBeforeServiceCall() throws Exception {
+        when(contentService.getDetail("CONTENT-001")).thenReturn(new ParticipantContentDetailResponse(
+                new Content("CONTENT-001", ContentType.DRAW, null, "Event", null)));
         mockMvc.perform(get("/api/draw/contents/{contentCode}", "CONTENT-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
