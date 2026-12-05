@@ -1,6 +1,6 @@
 package com.luckydrop.api.common.exception;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.luckydrop.api.security.LoggingAuthenticationEntryPoint;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ExtendWith(OutputCaptureExtension.class)
 class GlobalExceptionHandlerTest {
     private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final JsonMapper mapper = JsonMapper.builder().build();
 
     @Test
     void commonErrorsPreserveMetadataAndOmitUnusedFields() throws Exception {
@@ -26,11 +26,11 @@ class GlobalExceptionHandlerTest {
         assertThat(rate.getHeaders().getFirst("Retry-After")).isEqualTo("60");
         assertThat(rate.getHeaders().getCacheControl()).contains("no-store");
         var json = mapper.readTree(mapper.writeValueAsString(rate.getBody()));
-        assertThat(json.path("message").asText()).isEqualTo(ErrorCode.RATE_LIMIT_EXCEEDED.getMessage());
-        assertThat(json.path("errorCode").asText()).isEqualTo("RATE_LIMIT_EXCEEDED");
+        assertThat(json.path("message").asString()).isEqualTo(ErrorCode.RATE_LIMIT_EXCEEDED.getMessage());
+        assertThat(json.path("errorCode").asString()).isEqualTo("RATE_LIMIT_EXCEEDED");
         assertThat(json.has("fieldErrors")).isFalse();
         var field = handler.handleDrawEventException(new MessageEventException(ErrorCode.VALIDATION_FAILED, "body", "required"));
-        assertThat(mapper.readTree(mapper.writeValueAsString(field.getBody())).path("fieldErrors").path("body").asText()).isEqualTo("required");
+        assertThat(mapper.readTree(mapper.writeValueAsString(field.getBody())).path("fieldErrors").path("body").asString()).isEqualTo("required");
         assertThat(mapper.readTree(mapper.writeValueAsString(com.luckydrop.api.common.response.ApiResponse.fail("error"))).has("errorCode")).isFalse();
     }
 
@@ -45,7 +45,7 @@ class GlobalExceptionHandlerTest {
         new LoggingAuthenticationEntryPoint().commence(request, response, new BadCredentialsException(secret));
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getHeader("Cache-Control")).contains("no-store");
-        assertThat(mapper.readTree(response.getContentAsString()).path("errorCode").asText()).isEqualTo("UNAUTHORIZED");
+        assertThat(mapper.readTree(response.getContentAsString()).path("errorCode").asString()).isEqualTo("UNAUTHORIZED");
         assertThat(output.getAll()).doesNotContain(secret);
     }
     @Test
@@ -57,12 +57,12 @@ class GlobalExceptionHandlerTest {
         var body = mapper.readTree(unavailable.getContentAsString());
         assertThat(unavailable.getStatus()).isEqualTo(503);
         assertThat(unavailable.getHeader("Retry-After")).isEqualTo("1");
-        assertThat(body.path("message").asText()).isEqualTo("인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.");
-        assertThat(body.path("errorCode").asText()).isEqualTo("MESSAGE_RETRYABLE");
+        assertThat(body.path("message").asString()).isEqualTo("인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.");
+        assertThat(body.path("errorCode").asString()).isEqualTo("MESSAGE_RETRYABLE");
         var expired = new MockHttpServletResponse();
         entry.commence(request, expired, new BadCredentialsException("expired"));
         assertThat(expired.getStatus()).isEqualTo(401);
-        assertThat(mapper.readTree(expired.getContentAsString()).path("errorCode").asText()).isEqualTo("TOKEN_EXPIRED");
+        assertThat(mapper.readTree(expired.getContentAsString()).path("errorCode").asString()).isEqualTo("TOKEN_EXPIRED");
     }
 
 }

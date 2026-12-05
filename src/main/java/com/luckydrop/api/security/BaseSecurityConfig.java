@@ -1,6 +1,6 @@
 package com.luckydrop.api.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.response.ApiResponse;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -45,7 +45,7 @@ abstract class BaseSecurityConfig {
                             response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
                             response.setCharacterEncoding("UTF-8");
                             response.setContentType("application/json");
-                            response.getWriter().write(new ObjectMapper().writeValueAsString(ApiResponse.fail(ErrorCode.FORBIDDEN)));
+                            response.getWriter().write(JsonMapper.builder().build().writeValueAsString(ApiResponse.fail(ErrorCode.FORBIDDEN)));
                         }))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
     }
