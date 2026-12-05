@@ -2,7 +2,6 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.dto.ManagerContentCreateRequest;
 import com.luckydrop.api.domain.content.dto.ManagerContentDeleteResponse;
 import com.luckydrop.api.domain.content.dto.ManagerContentDetailResponse;
@@ -72,7 +71,7 @@ public class ManagerContentService {
         ContentType type = request.getType();
         content.requireRewardType();
         if (type == ContentType.MESSAGEBOX) {
-            throw new MessageEventException(ErrorCode.CONTENT_TYPE_INVALID);
+            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
         User user = currentUserService.getCurrentUserEntity();
         validatePeriod(request.getStartAt(), request.getEndAt());
@@ -126,15 +125,15 @@ public class ManagerContentService {
 
     private void validateMessageContent(ManagerContentCreateRequest request) {
         if (request.getTitle() == null || request.getTitle().isBlank()) {
-            throw new MessageEventException(ErrorCode.VALIDATION_FAILED, "title", "콘텐츠 제목을 입력해주세요.");
+            throw new DrawEventException(ErrorCode.VALIDATION_FAILED, "title", "콘텐츠 제목을 입력해주세요.");
         }
         if (request.getDescription() == null || request.getDescription().isBlank()) {
-            throw new MessageEventException(ErrorCode.VALIDATION_FAILED, "description", "참여 질문을 입력해주세요.");
+            throw new DrawEventException(ErrorCode.VALIDATION_FAILED, "description", "참여 질문을 입력해주세요.");
         }
         OffsetDateTime startAt = request.getStartAt();
         OffsetDateTime endAt = request.getEndAt();
         if (startAt != null && endAt != null && !startAt.isBefore(endAt)) {
-            throw new MessageEventException(ErrorCode.CONTENT_PERIOD_INVALID,
+            throw new DrawEventException(ErrorCode.CONTENT_PERIOD_INVALID,
                     "endAt", ErrorCode.CONTENT_PERIOD_INVALID.getMessage());
         }
     }

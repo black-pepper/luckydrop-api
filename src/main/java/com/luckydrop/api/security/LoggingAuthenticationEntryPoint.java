@@ -2,6 +2,7 @@ package com.luckydrop.api.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.SafeExceptionLog;
 import com.luckydrop.api.common.response.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -40,19 +41,19 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
                 && hasCause(authException, IOException.class);
 
         if (isIoFailure) {
-            log.error("JWKS retrieval failed");
+            log.error("Authentication failed: code={}, trace={}", ErrorCode.RETRYABLE_ERROR, SafeExceptionLog.describe(authException));
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             response.setHeader(HttpHeaders.RETRY_AFTER, "1");
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             response.getWriter().write(OBJECT_MAPPER.writeValueAsString(
-                    ApiResponse.fail(ErrorCode.MESSAGE_RETRYABLE, "인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.", null)));
+                    ApiResponse.fail(ErrorCode.RETRYABLE_ERROR, "인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.", null)));
             return;
         }
 
         if (hasMessageContaining(authException, "expired")) {
             if (logFailure) {
-                log.warn("Token expired");
+                log.warn("Authentication failed: code={}, trace={}", ErrorCode.TOKEN_EXPIRED, SafeExceptionLog.describe(authException));
             }
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
@@ -63,7 +64,7 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
         }
 
         if (logFailure) {
-            log.warn("Authentication failed");
+            log.warn("Authentication failed: code={}, trace={}", ErrorCode.UNAUTHORIZED, SafeExceptionLog.describe(authException));
         }
 
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);

@@ -25,7 +25,7 @@ import java.util.Map;
 public class GlobalExceptionHandler {
     @ExceptionHandler(DrawEventException.class)
     public ResponseEntity<ApiResponse<Void>> handleDrawEventException(DrawEventException e) {
-        log.warn("Request failed: {}", e.getErrorCode());
+        log.warn("Request failed: code={}, trace={}", e.getErrorCode(), SafeExceptionLog.describe(e));
         ResponseEntity.BodyBuilder response = ResponseEntity.status(e.getErrorCode().getStatus())
                 .cacheControl(CacheControl.noStore());
         if (e.getRetryAfterSeconds() != null) {
@@ -77,9 +77,10 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleException(Exception e) {
         if (isRetryable(e)) {
-            return failure(ErrorCode.MESSAGE_RETRYABLE, 1L, null);
+            log.error("Request failed: code={}, trace={}", ErrorCode.RETRYABLE_ERROR, SafeExceptionLog.describe(e));
+            return failure(ErrorCode.RETRYABLE_ERROR, 1L, null);
         }
-        log.error("Unexpected error: {}", e.getClass().getName());
+        log.error("Request failed: code={}, trace={}", ErrorCode.INTERNAL_ERROR, SafeExceptionLog.describe(e));
         return failure(ErrorCode.INTERNAL_ERROR, null, null);
     }
 

@@ -3,7 +3,6 @@ package com.luckydrop.api.service;
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.exception.FieldValidationException;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
@@ -54,12 +53,12 @@ public class ManagerInvitationCodeService {
         String code = request.getCode();
         if (content.isMessageBox()) {
             if (request.getExpiresAt() != null && !request.getExpiresAt().isAfter(OffsetDateTime.now(clock))) {
-                throw new MessageEventException(ErrorCode.VALIDATION_FAILED,
+                throw new DrawEventException(ErrorCode.VALIDATION_FAILED,
                         "expiresAt", "만료 시각은 현재 시각보다 늦어야 합니다.");
             }
             code = InvitationCode.normalizeMessageCode(code);
             if (invitationCodeRepository.existsIncludingDeleted(content.getId(), code)) {
-                throw new MessageEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+                throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
             }
         } else {
             validateCount(request.getAllowedDrawCount(), true);

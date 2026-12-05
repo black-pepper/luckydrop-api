@@ -37,7 +37,7 @@ public enum ErrorCode {
     MESSAGE_ALREADY_SUBMITTED(HttpStatus.CONFLICT, "이미 메시지를 제출했습니다."),
     MESSAGE_ALREADY_DRAWN(HttpStatus.CONFLICT, "이미 뽑힌 메시지입니다."),
     NO_UNDRAWN_MESSAGE(HttpStatus.CONFLICT, "추첨 가능한 메시지가 없습니다."),
-    MESSAGE_RETRYABLE(HttpStatus.SERVICE_UNAVAILABLE, "요청을 처리할 수 없습니다. 잠시 후 다시 시도해주세요."),
+    RETRYABLE_ERROR(HttpStatus.SERVICE_UNAVAILABLE, "요청을 처리할 수 없습니다. 잠시 후 다시 시도해주세요."),
     RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 오류가 발생했습니다.");
 

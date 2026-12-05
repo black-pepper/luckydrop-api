@@ -12,6 +12,10 @@ public class DrawEventException extends RuntimeException {
         this(errorCode, null);
     }
 
+    public DrawEventException(ErrorCode errorCode, String field, String message) {
+        this(errorCode, null, Map.of(field, message));
+    }
+
     public DrawEventException(ErrorCode errorCode, long retryAfterSeconds) {
         this(errorCode, Long.valueOf(retryAfterSeconds));
     }

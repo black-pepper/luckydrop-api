@@ -211,88 +211,75 @@ class MessageApiIntegrationTest {
     }
 
     @Test
-    void canonicalAndLegacyManagerPathsShareAuthenticationCachingAndBehavior() throws Exception {
+    void canonicalManagerPathsRequireOwnershipAndRemainUncached() throws Exception {
         String code = event("MESSAGEBOX", null, null);
         invite(code, INVITE, 1, null);
         long messageId = data(ok(send(code, "private body"))).path("messageId").asLong();
         String visitor = createIdentity();
-        String canonicalSummary = code + "/messages/summary";
-        String legacySummary = code + "/message-summary";
-        String canonicalDraw = code + "/messages/draw";
-        String legacyDraw = code + "/message-draws";
-
-        for (String path : List.of(canonicalSummary, legacySummary)) {
-            assertError(mvc.perform(get(MANAGE + "/" + path)).andReturn(), 401, "UNAUTHORIZED");
-            assertError(mvc.perform(auth(get(MANAGE + "/" + path), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
-        }
-        for (String path : List.of(canonicalDraw, legacyDraw)) {
-            assertError(mvc.perform(post(MANAGE + "/" + path)).andReturn(), 401, "UNAUTHORIZED");
-            assertError(mvc.perform(auth(post(MANAGE + "/" + path), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
-        }
-        MvcResult canonical = ok(manageGet(canonicalSummary));
-        MvcResult legacy = ok(manageGet(legacySummary));
-        assertThat(body(canonical)).isEqualTo(body(legacy));
-        assertThat(canonical.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        assertThat(legacy.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        assertThat(data(canonical).path("receivedCount").asLong()).isEqualTo(1);
+        String summary = code + "/messages/summary";
+        String draw = code + "/messages/draw";
+        assertError(mvc.perform(get(MANAGE + "/" + summary)).andReturn(), 401, "UNAUTHORIZED");
+        assertError(mvc.perform(auth(get(MANAGE + "/" + summary), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        assertError(mvc.perform(post(MANAGE + "/" + draw)).andReturn(), 401, "UNAUTHORIZED");
+        assertError(mvc.perform(auth(post(MANAGE + "/" + draw), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        MvcResult result = ok(manageGet(summary));
+        assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(data(result).path("receivedCount").asLong()).isEqualTo(1);
         assertThat(data(ok(manageGet(code + "/messages/" + messageId))).path("messageId").asLong()).isEqualTo(messageId);
-        MvcResult drawn = ok(managePost(canonicalDraw));
+        MvcResult drawn = ok(managePost(draw));
         assertThat(drawn.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
         assertThat(data(drawn).path("messageId").asLong()).isEqualTo(messageId);
-        MvcResult canonicalEmpty = managePost(canonicalDraw);
-        MvcResult legacyEmpty = managePost(legacyDraw);
-        assertError(canonicalEmpty, 409, "NO_UNDRAWN_MESSAGE");
-        assertError(legacyEmpty, 409, "NO_UNDRAWN_MESSAGE");
-        assertThat(body(canonicalEmpty)).isEqualTo(body(legacyEmpty));
-
-        String second = event("MESSAGEBOX", null, null);
-        invite(second, INVITE, 1, null);
-        long secondId = data(ok(send(second, "legacy draw"))).path("messageId").asLong();
-        MvcResult legacyDrawn = ok(managePost(second + "/message-draws"));
-        assertThat(legacyDrawn.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        assertThat(data(legacyDrawn).path("messageId").asLong()).isEqualTo(secondId);
-        assertThat(data(legacyDrawn).path("body").asString()).isEqualTo("legacy draw");
+        assertError(managePost(draw), 409, "NO_UNDRAWN_MESSAGE");
     }
 
     @Test
-    void participantCanonicalAndLegacyPathsSharePublicBehaviorAndCachePolicy() throws Exception {
+    void oldMessagePathsAreNotControllerMappings() throws Exception {
         String code = event("MESSAGEBOX", null, null);
-        invite(code, INVITE, 1, null);
-        MvcResult canonicalVerify = ok(access(code, INVITE));
-        MvcResult legacyVerify = ok(participantPost(code + "/message-access", Map.of("invitationCode", INVITE)));
-        assertThat(body(canonicalVerify)).isEqualTo(body(legacyVerify));
-        for (MvcResult result : List.of(canonicalVerify, legacyVerify)) {
-            assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        for (String path : List.of("/message-summary", "/message-draws")) {
+            MvcResult result = path.endsWith("summary") ? manageGet(code + path) : managePost(code + path);
+            assertThat(result.getHandler()).isNotInstanceOf(org.springframework.web.method.HandlerMethod.class);
         }
-        MvcResult legacySubmitted = ok(participantPost(code + "/my-message", Map.of("invitationCode", INVITE, "body", "private")));
-        assertThat(legacySubmitted.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        long firstId = data(legacySubmitted).path("messageId").asLong();
-        assertError(send(code, "duplicate"), 409, "MESSAGE_ALREADY_SUBMITTED");
-        MvcResult canonicalReset = ok(reset(code, firstId));
-        assertThat(canonicalReset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        MvcResult canonicalSubmit = ok(send(code, "second"));
-        assertThat(canonicalSubmit.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        long secondId = data(canonicalSubmit).path("messageId").asLong();
-        MvcResult legacyReset = ok(participantPost(code + "/my-message/reset", Map.of("invitationCode", INVITE, "messageId", secondId)));
-        assertThat(legacyReset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        assertThat(body(legacyReset)).isEqualTo(body(canonicalReset));
-        MvcResult invalidCanonical = participantPost(code + "/messages/verify", Map.of("invitationCode", "invalid"));
-        MvcResult invalidLegacy = participantPost(code + "/message-access", Map.of("invitationCode", "invalid"));
-        assertError(invalidCanonical, 404, "CODE_NOT_FOUND");
-        assertError(invalidLegacy, 404, "CODE_NOT_FOUND");
-        assertThat(body(invalidCanonical)).isEqualTo(body(invalidLegacy));
+        for (String path : List.of("/message-access", "/my-message", "/my-message/reset")) {
+            MvcResult result = participantPost(code + path, Map.of("invitationCode", INVITE));
+            assertThat(result.getHandler()).isNotInstanceOf(org.springframework.web.method.HandlerMethod.class);
+        }
     }
 
     @Test
-    void legacyAndCanonicalParticipantWritesShareRateLimit() throws Exception {
+    void participantPathsShareNormalizedInvitationAndCachePolicy() throws Exception {
         String code = event("MESSAGEBOX", null, null);
         invite(code, INVITE, 1, null);
-        for (int i = 0; i < 10; i++) {
-            String path = i % 2 == 0 ? "/messages/reset" : "/my-message/reset";
-            assertError(participantPost(code + path, Map.of("invitationCode", INVITE, "messageId", 999999L)),
-                    404, "MESSAGE_NOT_FOUND");
+        MvcResult verify = ok(access(code, " t-010_ab "));
+        assertThat(verify.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        MvcResult submitted = ok(participantPost(code + "/messages", Map.of("invitationCode", " t-010_ab ", "body", "private")));
+        assertThat(submitted.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        long id = data(submitted).path("messageId").asLong();
+        MvcResult reset = ok(participantPost(code + "/messages/reset", Map.of("invitationCode", "t-010_ab", "messageId", id)));
+        assertThat(reset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(data(ok(access(code, INVITE))).path("submitted").asBoolean()).isFalse();
+    }
+
+    @Test
+    void participantPathsAndCodeVariantsShareRateLimit() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        invite(code, INVITE, 1, null);
+        for (int i = 0; i < 8; i++) ok(access(code, i % 2 == 0 ? INVITE : " t-010_ab "));
+        assertError(participantPost(code + "/messages/reset", Map.of("invitationCode", "t-010_ab", "messageId", 999999L)),
+                404, "MESSAGE_NOT_FOUND");
+        ok(participantPost(code + "/messages", Map.of("invitationCode", " T-010_ab ", "body", "entry")));
+        MvcResult limited = access(code, INVITE);
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
+    @Test
+    void invalidNormalizedCodesStillConsumeIpAndEventLimit() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        String invalid = "x".repeat(101);
+        for (int i = 0; i < 30; i++) {
+            assertError(access(code, invalid + i), 400, "VALIDATION_FAILED");
         }
-        MvcResult limited = participantPost(code + "/my-message", Map.of("invitationCode", INVITE, "body", "entry"));
+        MvcResult limited = access(code, invalid + "last");
         assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
         assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
     }
@@ -485,8 +472,7 @@ class MessageApiIntegrationTest {
         String code = event("MESSAGEBOX", null, null);
         invite(code, INVITE, 1, null);
         for (int i = 0; i < 10; i++) {
-            ok(i % 2 == 0 ? access(code, INVITE)
-                    : participantPost(code + "/message-access", Map.of("invitationCode", " t-010_ab ")));
+            ok(access(code, i % 2 == 0 ? INVITE : " t-010_ab "));
         }
         MvcResult limited = access(code, INVITE);
         assertError(limited, 429, "RATE_LIMIT_EXCEEDED");

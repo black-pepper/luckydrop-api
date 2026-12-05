@@ -1,6 +1,7 @@
 package com.luckydrop.api.controller;
 
 import com.luckydrop.api.common.response.ApiResponse;
+import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.message.dto.MessageAccessRequest;
 import com.luckydrop.api.domain.message.dto.MessageResetRequest;
@@ -34,7 +35,7 @@ public class ParticipantMessageController {
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> getAccess(
             @PathVariable String contentCode, @Valid @RequestBody MessageAccessRequest request,
             HttpServletRequest httpRequest) {
-        String invitationCode = InvitationCode.normalizeMessageCode(request.invitationCode());
+        String invitationCode = normalizeInvitationCode(httpRequest, contentCode, request.invitationCode());
         drawRateLimitService.checkInvitationCodeRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.getAccess(contentCode, invitationCode));
     }
@@ -44,7 +45,7 @@ public class ParticipantMessageController {
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> submit(
             @PathVariable String contentCode, @Valid @RequestBody MessageSubmitRequest request,
             HttpServletRequest httpRequest) {
-        String invitationCode = InvitationCode.normalizeMessageCode(request.invitationCode());
+        String invitationCode = normalizeInvitationCode(httpRequest, contentCode, request.invitationCode());
         drawRateLimitService.checkExecuteRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.submit(contentCode, invitationCode, request.body()));
     }
@@ -55,9 +56,18 @@ public class ParticipantMessageController {
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> reset(
             @PathVariable String contentCode, @Valid @RequestBody MessageResetRequest request,
             HttpServletRequest httpRequest) {
-        String invitationCode = InvitationCode.normalizeMessageCode(request.invitationCode());
+        String invitationCode = normalizeInvitationCode(httpRequest, contentCode, request.invitationCode());
         drawRateLimitService.checkExecuteRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.reset(contentCode, invitationCode, request.messageId()));
+    }
+
+    private String normalizeInvitationCode(HttpServletRequest request, String contentCode, String code) {
+        try {
+            return InvitationCode.normalizeMessageCode(code);
+        } catch (DrawEventException invalid) {
+            drawRateLimitService.checkContentDetail(request, contentCode);
+            throw invalid;
+        }
     }
 
     private ResponseEntity<ApiResponse<MessageSubmissionResponse>> response(MessageSubmissionResponse submission) {

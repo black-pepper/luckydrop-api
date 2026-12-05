@@ -2,7 +2,6 @@ package com.luckydrop.api.domain.invitationcode.entity;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.entity.Content;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -96,11 +95,11 @@ public class InvitationCode {
     public static String normalizeMessageCode(String code) {
         if (code == null || code.codePoints().anyMatch(cp ->
                 cp == 0 || (cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE))) {
-            throw new MessageEventException(ErrorCode.VALIDATION_FAILED);
+            throw new DrawEventException(ErrorCode.VALIDATION_FAILED);
         }
         String normalized = code.strip().toUpperCase(Locale.ROOT);
         if (normalized.isEmpty() || normalized.codePointCount(0, normalized.length()) > 100) {
-            throw new MessageEventException(ErrorCode.VALIDATION_FAILED);
+            throw new DrawEventException(ErrorCode.VALIDATION_FAILED);
         }
         return normalized;
     }

@@ -2,7 +2,6 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
@@ -89,8 +88,8 @@ public class ParticipantMessageService {
         return content;
     }
 
-    private InvitationCode getInvitation(Content content, String rawCode) {
-        return invitationCodeRepository.findByContentIdAndCode(content.getId(), InvitationCode.normalizeMessageCode(rawCode))
+    private InvitationCode getInvitation(Content content, String normalizedCode) {
+        return invitationCodeRepository.findByContentIdAndCode(content.getId(), normalizedCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
     }
 
@@ -103,7 +102,7 @@ public class ParticipantMessageService {
                 || body.codePoints().anyMatch(ParticipantMessageService::cannotStore)
                 || body.codePoints().allMatch(cp -> Character.getType(cp) == Character.SPACE_SEPARATOR
                         || EXTRA_TRIM_WHITESPACE.indexOf(cp) >= 0)) {
-            throw new MessageEventException(ErrorCode.VALIDATION_FAILED, "body",
+            throw new DrawEventException(ErrorCode.VALIDATION_FAILED, "body",
                     "공백으로만 이뤄지지 않은 1~300자의 유효한 메시지를 입력해주세요.");
         }
     }

@@ -2,7 +2,6 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
@@ -27,7 +26,7 @@ public class ResultService {
     public List<DrawResultResponse> getResultsByCode(String contentCode, String invitationCode) {
         InvitationCode code = invitationCodeRepository.findByContentCodeAndCodeWithContent(contentCode, invitationCode)
                 .orElseThrow(() -> contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGEBOX)
-                        ? new MessageEventException(ErrorCode.CONTENT_TYPE_INVALID)
+                        ? new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID)
                         : new DrawEventException(ErrorCode.CODE_NOT_FOUND));
 
         code.getContent().requireRewardType();

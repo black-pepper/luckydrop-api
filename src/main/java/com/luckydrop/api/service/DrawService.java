@@ -2,7 +2,6 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.content.entity.Content;
@@ -36,7 +35,7 @@ public class DrawService {
     @Transactional
     public DrawResponse draw(DrawRequest request) {
         if (contentRepository.existsByCodeAndType(request.getContentCode(), ContentType.MESSAGEBOX)) {
-            throw new MessageEventException(ErrorCode.CONTENT_TYPE_INVALID);
+            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
 
         InvitationCode invitationCode = invitationCodeRepository.findByContentCodeAndCodeWithLock(

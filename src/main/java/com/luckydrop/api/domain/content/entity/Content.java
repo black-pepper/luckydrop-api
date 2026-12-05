@@ -1,7 +1,7 @@
 package com.luckydrop.api.domain.content.entity;
 
+import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.user.entity.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -101,7 +101,7 @@ public class Content {
 
     public void requireRewardType() {
         if (isMessageBox()) {
-            throw new MessageEventException(ErrorCode.CONTENT_TYPE_INVALID);
+            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
     }
 
