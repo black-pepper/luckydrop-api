@@ -319,9 +319,73 @@ class MessageApiIntegrationTest {
     }
 
     @Test
+    void messageInvitationAlwaysUsesOneAndPreservesUsage() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        String[] counts = {"", ",\"allowedDrawCount\":null", ",\"allowedDrawCount\":0",
+                ",\"allowedDrawCount\":-3", ",\"allowedDrawCount\":1", ",\"allowedDrawCount\":9"};
+        for (int i = 0; i < counts.length; i++) {
+            String request = "{\"contentCode\":\"" + code + "\",\"code\":\"C" + i + "\"" + counts[i] + "}";
+            JsonNode created = data(ok(mvc.perform(auth(json(post(INVITATIONS), request), owner)).andReturn()));
+            assertThat(created.path("allowedDrawCount").asInt()).isEqualTo(1);
+            assertThat(jdbc.queryForObject("select allowed_draw_count from invitation_codes where id = ?", Integer.class,
+                    created.path("id").asLong())).isEqualTo(1);
+        }
+        long id = invite(code, INVITE, 0, END);
+        ok(send(code, "message"));
+        for (String value : List.of("", ",\"allowedDrawCount\":null", ",\"allowedDrawCount\":-2", ",\"allowedDrawCount\":0", ",\"allowedDrawCount\":7")) {
+            JsonNode updated = data(ok(mvc.perform(auth(json(put(INVITATIONS + "/" + id),
+                    "{\"name\":\"guest\",\"active\":true" + value + "}"), owner)).andReturn()));
+            assertThat(updated.path("allowedDrawCount").asInt()).isEqualTo(1);
+            assertThat(updated.path("usedDrawCount").asInt()).isEqualTo(1);
+            assertThat(Instant.parse(updated.path("expiresAt").asString())).isEqualTo(END);
+            assertThat(used(id)).isEqualTo(1);
+        }
+        String invalidJsonType = "{\"contentCode\":\"" + code + "\",\"code\":\"BAD\",\"allowedDrawCount\":\"not-a-number\"}";
+        assertError(mvc.perform(auth(json(post(INVITATIONS), invalidJsonType), owner)).andReturn(), 400, "VALIDATION_FAILED");
+    }
+
+    @Test
+    void rewardInvitationValidationAndBatchBehaviorRemainUnchanged() throws Exception {
+        for (String type : List.of("DRAW", "QUIZ")) {
+            String code = event(type, START, START);
+            String prefix = "{\"contentCode\":\"" + code + "\",\"code\":\"A\",\"name\":\"Guest\"";
+            MvcResult missing = mvc.perform(auth(json(post(INVITATIONS), prefix + "}"), owner)).andReturn();
+            assertError(missing, 400, "VALIDATION_FAILED");
+            assertThat(body(missing).path("message").asString()).isEqualTo("허용 추첨 횟수를 입력해 주세요.");
+            assertThat(body(missing).path("fieldErrors").path("allowedDrawCount").asString()).isEqualTo("허용 추첨 횟수를 입력해 주세요.");
+            MvcResult negative = mvc.perform(auth(json(post(INVITATIONS), prefix + ",\"allowedDrawCount\":-1}"), owner)).andReturn();
+            assertError(negative, 400, "VALIDATION_FAILED");
+            assertThat(body(negative).path("message").asString()).isEqualTo("허용 추첨 횟수는 0 이상이어야 합니다.");
+            assertThat(body(negative).path("fieldErrors").path("allowedDrawCount").asString()).isEqualTo("허용 추첨 횟수는 0 이상이어야 합니다.");
+            long id = data(ok(mvc.perform(auth(json(post(INVITATIONS), prefix + ",\"allowedDrawCount\":3}"), owner)).andReturn())).path("id").asLong();
+            assertThat(data(ok(manageInvitationGet(id))).path("allowedDrawCount").asInt()).isEqualTo(3);
+            assertError(mvc.perform(auth(json(put(INVITATIONS + "/" + id), "{\"name\":\"Guest\",\"active\":true}"), owner)).andReturn(),
+                    400, "INVITATION_CODE_ALLOWED_COUNT_REQUIRED");
+            MvcResult negativeUpdate = mvc.perform(auth(json(put(INVITATIONS + "/" + id),
+                    "{\"name\":\"Guest\",\"active\":true,\"allowedDrawCount\":-1}"), owner)).andReturn();
+            assertError(negativeUpdate, 400, "VALIDATION_FAILED");
+            assertThat(body(negativeUpdate).path("fieldErrors").path("allowedDrawCount").asString()).isEqualTo("허용 추첨 횟수는 0 이상이어야 합니다.");
+            jdbc.update("update invitation_codes set used_draw_count = 2 where id = ?", id);
+            MvcResult lowerResult = mvc.perform(auth(json(put(INVITATIONS + "/" + id),
+                    "{\"name\":\"Guest\",\"active\":true,\"allowedDrawCount\":1}"), owner)).andReturn();
+            if (POSTGRES_URL == null) {
+                JsonNode lower = data(ok(lowerResult));
+                assertThat(lower.path("allowedDrawCount").asInt()).isEqualTo(1);
+                assertThat(lower.path("usedDrawCount").asInt()).isEqualTo(2);
+            } else {
+                assertError(lowerResult, 500, "INTERNAL_ERROR");
+            }
+            String batchPrefix = "{\"contentCode\":\"" + code + "\",\"invitationCodes\":[{\"code\":\"B\",\"name\":\"Guest\"";
+            assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + "}]}"), owner)).andReturn(), 400, "VALIDATION_FAILED");
+            assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + ",\"allowedDrawCount\":-1}]}"), owner)).andReturn(), 400, "VALIDATION_FAILED");
+            JsonNode batch = data(ok(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + ",\"allowedDrawCount\":0}]}"), owner)).andReturn()));
+            assertThat(batch.get(0).path("allowedDrawCount").asInt()).isZero();
+        }
+    }
+
+    @Test
     void invitationManagementProtectsCountRelationshipAndRevocation() throws Exception {
         String code = event("MESSAGEBOX", null, null);
-        assertError(createInvitation(code, INVITE, 2, null), 400, "VALIDATION_FAILED");
         assertError(createInvitation(code, INVITE, 1, START), 400, "VALIDATION_FAILED");
         assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), mapper.writeValueAsString(Map.of(
                         "contentCode", code,
@@ -407,6 +471,14 @@ class MessageApiIntegrationTest {
         assertThat(spec.path("paths").has(MANAGE + "/{contentCode}/message-draws")).isFalse();
         assertThat(spec.path("components").path("schemas").path("ParticipantContentDetailResponse")
                 .path("properties").has("submissionStatus")).isTrue();
+        for (String schema : List.of("InvitationCodeCreateRequest", "InvitationCodeUpdateRequest")) {
+            JsonNode requestSchema = spec.path("components").path("schemas").path(schema);
+            assertThat(requestSchema.path("properties").path("allowedDrawCount").path("description").asString())
+                    .contains("MESSAGEBOX", "DRAW/QUIZ", "1");
+            assertThat(requestSchema.path("required").toString()).doesNotContain("allowedDrawCount");
+        }
+        assertThat(spec.path("components").path("schemas").path("InvitationCodeBatchCreateItem")
+                .path("required").toString()).contains("allowedDrawCount");
         assertThat(spec.path("components").path("schemas").path("MessageSubmitRequest")
                 .path("properties").path("body").path("type").asString()).isEqualTo("string");
 

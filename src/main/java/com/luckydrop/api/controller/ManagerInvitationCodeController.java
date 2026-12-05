@@ -48,7 +48,7 @@ public class ManagerInvitationCodeController {
         return ResponseEntity.ok(ApiResponse.ok(invitationCodeManagerService.getInvitationCode(invitationCodeId)));
     }
 
-    @Operation(operationId = "createInvitationCode", summary = "초대 코드 생성", description = "MESSAGEBOX의 허용 횟수는 1이다.")
+    @Operation(operationId = "createInvitationCode", summary = "초대 코드 생성", description = "MESSAGEBOX는 허용 횟수를 생략할 수 있고 입력값을 무시해 1로 저장한다. DRAW/QUIZ는 0 이상의 허용 횟수가 필수다.")
     @PostMapping
     public ResponseEntity<ApiResponse<InvitationCodeResponse>> createInvitationCode(
             @RequestBody @Valid InvitationCodeCreateRequest request) {
@@ -62,7 +62,7 @@ public class ManagerInvitationCodeController {
         return ResponseEntity.ok(ApiResponse.ok(invitationCodeManagerService.createInvitationCodes(request)));
     }
 
-    @Operation(operationId = "updateInvitationCode", summary = "초대 코드 수정", description = "MESSAGEBOX에서는 이름과 활성 상태만 변경한다.")
+    @Operation(operationId = "updateInvitationCode", summary = "초대 코드 수정", description = "MESSAGEBOX에서는 이름과 활성 상태만 변경하고 허용 횟수 입력은 무시해 1로 유지한다. DRAW/QUIZ는 0 이상의 허용 횟수가 필수다.")
     @PutMapping("/{invitationCodeId}")
     public ResponseEntity<ApiResponse<InvitationCodeResponse>> updateInvitationCode(
             @PathVariable Long invitationCodeId,

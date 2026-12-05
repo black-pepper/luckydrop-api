@@ -106,6 +106,7 @@ public class InvitationCode {
     }
 
     public void updateMessageInvitation(String name, boolean active) {
+        this.allowedDrawCount = 1;
         this.name = name == null ? "" : name;
         this.active = active;
     }

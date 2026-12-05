@@ -2,6 +2,7 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.FieldValidationException;
 import com.luckydrop.api.common.exception.MessageEventException;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
@@ -52,10 +53,6 @@ public class ManagerInvitationCodeService {
         Content content = getOwnedContentForUpdate(request.getContentCode());
         String code = request.getCode();
         if (content.isMessageBox()) {
-            if (request.getAllowedDrawCount() == null || request.getAllowedDrawCount() != 1) {
-                throw new MessageEventException(ErrorCode.VALIDATION_FAILED,
-                        "allowedDrawCount", "메시지 초대 코드의 허용 횟수는 1이어야 합니다.");
-            }
             if (request.getExpiresAt() != null && !request.getExpiresAt().isAfter(OffsetDateTime.now(clock))) {
                 throw new MessageEventException(ErrorCode.VALIDATION_FAILED,
                         "expiresAt", "만료 시각은 현재 시각보다 늦어야 합니다.");
@@ -64,13 +61,16 @@ public class ManagerInvitationCodeService {
             if (invitationCodeRepository.existsIncludingDeleted(content.getId(), code)) {
                 throw new MessageEventException(ErrorCode.DRAW_CODE_DUPLICATE);
             }
-        } else if (invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(content.getId(), code)) {
-            throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+        } else {
+            validateCount(request.getAllowedDrawCount(), true);
+            if (invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(content.getId(), code)) {
+                throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+            }
         }
         InvitationCode invitationCode = buildInvitationCode(
                 code,
                 request.getName(),
-                request.getAllowedDrawCount(),
+                content.isMessageBox() ? 1 : request.getAllowedDrawCount(),
                 request.getExpiresAt(),
                 content
         );
@@ -104,9 +104,7 @@ public class ManagerInvitationCodeService {
         if (invitationCode.getContent().isMessageBox()) {
             invitationCode.updateMessageInvitation(request.getName(), request.getActive());
         } else {
-            if (request.getAllowedDrawCount() == null) {
-                throw new DrawEventException(ErrorCode.INVITATION_CODE_ALLOWED_COUNT_REQUIRED);
-            }
+            validateCount(request.getAllowedDrawCount(), false);
             invitationCode.update(
                     request.getName(),
                     request.getAllowedDrawCount(),
@@ -121,6 +119,16 @@ public class ManagerInvitationCodeService {
     public void deleteInvitationCode(Long invitationCodeId) {
         InvitationCode invitationCode = getOwnedInvitationCodeForUpdate(invitationCodeId);
         invitationCode.delete();
+    }
+
+    private void validateCount(Integer count, boolean creating) {
+        if (count == null) {
+            if (!creating) throw new DrawEventException(ErrorCode.INVITATION_CODE_ALLOWED_COUNT_REQUIRED);
+            throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수를 입력해 주세요.");
+        }
+        if (count < 0) {
+            throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수는 0 이상이어야 합니다.");
+        }
     }
 
     private void validateDuplicateCodes(List<InvitationCodeBatchCreateItem> items, Long contentId) {

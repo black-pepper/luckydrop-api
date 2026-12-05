@@ -26,7 +26,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DrawEventException.class)
     public ResponseEntity<ApiResponse<Void>> handleDrawEventException(DrawEventException e) {
         log.warn("Request failed: {}", e.getErrorCode());
-        return failure(e.getErrorCode(), e.getRetryAfterSeconds(), e.getFieldErrors());
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(e.getErrorCode().getStatus())
+                .cacheControl(CacheControl.noStore());
+        if (e.getRetryAfterSeconds() != null) {
+            response.header(HttpHeaders.RETRY_AFTER, e.getRetryAfterSeconds().toString());
+        }
+        return response.body(ApiResponse.fail(e.getErrorCode(), e.getResponseMessage(), e.getFieldErrors()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

@@ -27,6 +27,10 @@ public class DrawEventException extends RuntimeException {
         this.fieldErrors = fieldErrors;
     }
 
+    public String getResponseMessage() {
+        return errorCode.getMessage();
+    }
+
     public Map<String, String> getFieldErrors() {
         return fieldErrors;
     }
