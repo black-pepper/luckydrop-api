@@ -2,8 +2,6 @@ package com.luckydrop.api.common.exception;
 
 import com.luckydrop.api.common.response.ApiResponse;
 import lombok.extern.slf4j.Slf4j;
-import jakarta.validation.ConstraintViolation;
-import org.springframework.validation.FieldError;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.CacheControl;
@@ -25,7 +23,7 @@ import java.util.Map;
 public class GlobalExceptionHandler {
     @ExceptionHandler(DrawEventException.class)
     public ResponseEntity<ApiResponse<Void>> handleDrawEventException(DrawEventException e) {
-        log.warn("Request failed: code={}, trace={}", e.getErrorCode(), SafeExceptionLog.describe(e));
+        log.warn("Request failed: code={}, type={}", e.getErrorCode(), e.getClass().getName());
         ResponseEntity.BodyBuilder response = ResponseEntity.status(e.getErrorCode().getStatus())
                 .cacheControl(CacheControl.noStore());
         if (e.getRetryAfterSeconds() != null) {
@@ -47,26 +45,13 @@ public class GlobalExceptionHandler {
     private ResponseEntity<ApiResponse<Void>> bindingFailure(BindException e) {
         Map<String, String> errors = new LinkedHashMap<>();
         e.getBindingResult().getFieldErrors().forEach(error -> {
-            String message = safeValidationMessage(error);
-            if (message != null) errors.putIfAbsent(error.getField(), message);
+            if (!error.isBindingFailure() && error.getDefaultMessage() != null) {
+                errors.putIfAbsent(error.getField(), error.getDefaultMessage());
+            }
         });
         String message = errors.values().stream().findFirst().orElse(ErrorCode.VALIDATION_FAILED.getMessage());
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.fail(ErrorCode.VALIDATION_FAILED, message, errors.isEmpty() ? null : errors));
-    }
-
-    private String safeValidationMessage(FieldError error) {
-        if (error.isBindingFailure() || !error.contains(ConstraintViolation.class)) return null;
-        ConstraintViolation<?> violation = error.unwrap(ConstraintViolation.class);
-        String template = violation.getMessageTemplate();
-        String message = error.getDefaultMessage();
-        if (violation.getConstraintDescriptor().getAnnotation().annotationType().getName().startsWith("jakarta.validation.constraints.")
-                && message != null && (template.equals(message)
-                && !template.contains("{") && !template.contains("$")
-                || template.startsWith("{jakarta.validation.constraints.") && template.endsWith(".message}"))) {
-            return message;
-        }
-        return null;
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
@@ -77,10 +62,10 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleException(Exception e) {
         if (isRetryable(e)) {
-            log.error("Request failed: code={}, trace={}", ErrorCode.RETRYABLE_ERROR, SafeExceptionLog.describe(e));
+            log.error("Request failed: code={}, type={}", ErrorCode.RETRYABLE_ERROR, e.getClass().getName());
             return failure(ErrorCode.RETRYABLE_ERROR, 1L, null);
         }
-        log.error("Request failed: code={}, trace={}", ErrorCode.INTERNAL_ERROR, SafeExceptionLog.describe(e));
+        log.error("Request failed: code={}, type={}", ErrorCode.INTERNAL_ERROR, e.getClass().getName());
         return failure(ErrorCode.INTERNAL_ERROR, null, null);
     }
 

@@ -32,6 +32,14 @@ class GlobalExceptionHandlerTest {
         var field = handler.handleDrawEventException(new DrawEventException(ErrorCode.VALIDATION_FAILED, "body", "required"));
         assertThat(mapper.readTree(mapper.writeValueAsString(field.getBody())).path("fieldErrors").path("body").asString()).isEqualTo("required");
         assertThat(mapper.readTree(mapper.writeValueAsString(com.luckydrop.api.common.response.ApiResponse.fail("error"))).has("errorCode")).isFalse();
+        var binding = new org.springframework.validation.BeanPropertyBindingResult(new Object(), "request");
+        binding.addError(new org.springframework.validation.FieldError("request", "count", "sensitive-rejected-value",
+                true, null, null, "sensitive-rejected-value"));
+        var bindingResponse = handler.handleBindException(new org.springframework.validation.BindException(binding));
+        String bindingJson = mapper.writeValueAsString(bindingResponse.getBody());
+        assertThat(bindingResponse.getStatusCode().value()).isEqualTo(400);
+        assertThat(bindingJson).doesNotContain("sensitive-rejected-value");
+        assertThat(mapper.readTree(bindingJson).has("fieldErrors")).isFalse();
     }
 
     @Test
@@ -46,12 +54,12 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getHeader("Cache-Control")).contains("no-store");
         assertThat(mapper.readTree(response.getContentAsString()).path("errorCode").asString()).isEqualTo("UNAUTHORIZED");
-        assertThat(output.getAll()).contains("INTERNAL_ERROR", "GlobalExceptionHandlerTest.unexpectedAndAuthenticationErrorsDoNotLogSensitiveInput:");
+        assertThat(output.getAll()).contains("INTERNAL_ERROR", "java.lang.IllegalStateException");
         assertThat(output.getAll()).contains("UNAUTHORIZED", "BadCredentialsException");
         assertThat(output.getAll()).doesNotContain(secret);
     }
     @Test
-    void retryableCauseKeepsStatusAndSafeDiagnosticLocation(CapturedOutput output) throws Exception {
+    void retryableCauseKeepsStatusAndSafeLog(CapturedOutput output) throws Exception {
         var failure = new IllegalStateException("private message", new java.sql.SQLException("private query", "40P01"));
         var result = handler.handleException(failure);
         assertThat(result.getStatusCode().value()).isEqualTo(503);
@@ -60,7 +68,7 @@ class GlobalExceptionHandlerTest {
         var body = mapper.readTree(mapper.writeValueAsString(result.getBody()));
         assertThat(body.path("errorCode").asString()).isEqualTo("RETRYABLE_ERROR");
         assertThat(body.path("message").asString()).isEqualTo(ErrorCode.RETRYABLE_ERROR.getMessage());
-        assertThat(output.getAll()).contains("RETRYABLE_ERROR", "java.sql.SQLException", "GlobalExceptionHandlerTest.retryableCauseKeepsStatusAndSafeDiagnosticLocation:");
+        assertThat(output.getAll()).contains("RETRYABLE_ERROR", "java.lang.IllegalStateException");
         assertThat(output.getAll()).doesNotContain("private message", "private query");
     }
 
@@ -75,7 +83,7 @@ class GlobalExceptionHandlerTest {
         assertThat(unavailable.getHeader("Retry-After")).isEqualTo("1");
         assertThat(body.path("message").asString()).isEqualTo("인증 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해주세요.");
         assertThat(body.path("errorCode").asString()).isEqualTo("RETRYABLE_ERROR");
-        assertThat(output.getAll()).contains("RETRYABLE_ERROR", "AuthenticationServiceException", "java.io.IOException", "GlobalExceptionHandlerTest.authenticationServerFailureAndExpiredTokenUseCommonSafeResponses:");
+        assertThat(output.getAll()).contains("RETRYABLE_ERROR", "AuthenticationServiceException");
         assertThat(output.getAll()).doesNotContain("secret");
         var expired = new MockHttpServletResponse();
         entry.commence(request, expired, new BadCredentialsException("expired"));

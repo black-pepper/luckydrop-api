@@ -1,8 +1,5 @@
 package com.luckydrop.api.security;
 
-import tools.jackson.databind.json.JsonMapper;
-import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.response.ApiResponse;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
@@ -39,14 +36,7 @@ abstract class BaseSecurityConfig {
     ) throws Exception {
         http.csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsConfigurationSource(securityProperties)))
-                .exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(authenticationEntryPoint)
-                        .accessDeniedHandler((request, response, exception) -> {
-                            response.setStatus(403);
-                            response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-                            response.setCharacterEncoding("UTF-8");
-                            response.setContentType("application/json");
-                            response.getWriter().write(JsonMapper.builder().build().writeValueAsString(ApiResponse.fail(ErrorCode.FORBIDDEN)));
-                        }))
+                .exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(authenticationEntryPoint))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
     }
 

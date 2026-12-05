@@ -2,7 +2,6 @@ package com.luckydrop.api.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.luckydrop.api.common.exception.ErrorCode;
-import com.luckydrop.api.common.exception.SafeExceptionLog;
 import com.luckydrop.api.common.response.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -41,7 +40,7 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
                 && hasCause(authException, IOException.class);
 
         if (isIoFailure) {
-            log.error("Authentication failed: code={}, trace={}", ErrorCode.RETRYABLE_ERROR, SafeExceptionLog.describe(authException));
+            log.error("Authentication failed: code={}, type={}", ErrorCode.RETRYABLE_ERROR, authException.getClass().getName());
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             response.setHeader(HttpHeaders.RETRY_AFTER, "1");
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
@@ -53,7 +52,7 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
 
         if (hasMessageContaining(authException, "expired")) {
             if (logFailure) {
-                log.warn("Authentication failed: code={}, trace={}", ErrorCode.TOKEN_EXPIRED, SafeExceptionLog.describe(authException));
+                log.warn("Authentication failed: code={}, type={}", ErrorCode.TOKEN_EXPIRED, authException.getClass().getName());
             }
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setCharacterEncoding(StandardCharsets.UTF_8.name());
@@ -64,7 +63,7 @@ public class LoggingAuthenticationEntryPoint implements AuthenticationEntryPoint
         }
 
         if (logFailure) {
-            log.warn("Authentication failed: code={}, trace={}", ErrorCode.UNAUTHORIZED, SafeExceptionLog.describe(authException));
+            log.warn("Authentication failed: code={}, type={}", ErrorCode.UNAUTHORIZED, authException.getClass().getName());
         }
 
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
