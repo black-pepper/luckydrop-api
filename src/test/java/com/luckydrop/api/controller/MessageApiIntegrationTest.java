@@ -366,6 +366,50 @@ class MessageApiIntegrationTest {
     }
 
     @Test
+    void rewardInvitationNamesCanBeOmittedOrNull() throws Exception {
+        for (String type : List.of("DRAW", "QUIZ")) {
+            String contentCode = event(type, null, null);
+            for (String invitation : List.of("OMITTED", "EXPLICIT_NULL")) {
+                var request = mapper.createObjectNode().put("contentCode", contentCode)
+                        .put("code", invitation).put("allowedDrawCount", 1);
+                if (invitation.equals("EXPLICIT_NULL")) {
+                    request.putNull("name");
+                }
+                JsonNode created = data(ok(mvc.perform(auth(json(post(INVITATIONS), request.toString()), owner))
+                        .andReturn()));
+                assertThat(invitationName(created.path("id").asLong())).isNull();
+            }
+
+            String batchRequest = """
+                    {"contentCode":"%s","invitationCodes":[
+                        {"code":"BATCH_OMITTED","allowedDrawCount":1},
+                        {"code":"BATCH_NULL","name":null,"allowedDrawCount":1}
+                    ]}
+                    """.formatted(contentCode);
+            JsonNode batch = data(ok(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchRequest), owner))
+                    .andReturn()));
+            assertThat(batch.size()).isEqualTo(2);
+            assertThat(invitationName(batch.get(0).path("id").asLong())).isNull();
+            assertThat(invitationName(batch.get(1).path("id").asLong())).isNull();
+
+            long omittedNameId = invite(contentCode, "CLEAR_OMITTED", 2, null);
+            long explicitNullId = invite(contentCode, "CLEAR_NULL", 2, null);
+            assertThat(invitationName(omittedNameId)).isEqualTo("Guest");
+            assertThat(invitationName(explicitNullId)).isEqualTo("Guest");
+            ok(mvc.perform(auth(json(put(INVITATIONS + "/" + omittedNameId),
+                    """
+                    {"allowedDrawCount":2,"active":true}
+                    """), owner)).andReturn());
+            ok(mvc.perform(auth(json(put(INVITATIONS + "/" + explicitNullId),
+                    """
+                    {"name":null,"allowedDrawCount":2,"active":true}
+                    """), owner)).andReturn());
+            assertThat(invitationName(omittedNameId)).isNull();
+            assertThat(invitationName(explicitNullId)).isNull();
+        }
+    }
+
+    @Test
     void invitationManagementProtectsCountRelationshipAndRevocation() throws Exception {
         String code = event("MESSAGEBOX", null, null);
         assertError(createInvitation(code, INVITE, 1, START), 400, "VALIDATION_FAILED");
@@ -386,6 +430,7 @@ class MessageApiIntegrationTest {
         assertThat(Instant.parse(updated.path("expiresAt").asString())).isEqualTo(END);
         assertError(access(code, INVITE), 400, "CODE_INACTIVE");
         ok(mvc.perform(auth(json(put(INVITATIONS + "/" + id), "{\"active\":true}"), owner)).andReturn());
+        assertThat(invitationName(id)).isEmpty();
 
         time.set(END);
         assertError(access(code, INVITE), 400, "CODE_EXPIRED");
@@ -662,6 +707,10 @@ class MessageApiIntegrationTest {
 
     private JsonNode detail(String code) throws Exception {
         return data(ok(mvc.perform(get(DRAW + code)).andReturn()));
+    }
+
+    private String invitationName(long id) {
+        return jdbc.queryForObject("select name from invitation_codes where id = ?", String.class, id);
     }
 
     private int used(long id) {

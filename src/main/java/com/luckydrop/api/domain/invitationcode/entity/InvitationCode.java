@@ -42,7 +42,7 @@ public class InvitationCode {
     @Column(nullable = false, length = 100)
     private String code;
 
-    @Column(nullable = false)
+    @Column
     private String name;
 
     @ManyToOne(fetch = FetchType.LAZY)

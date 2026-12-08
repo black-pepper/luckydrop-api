@@ -33,7 +33,7 @@ create table public.invitation_codes (
   last_used_at timestamp with time zone null,
   created_at timestamp with time zone not null default now(),
   updated_at timestamp with time zone not null default now(),
-  name text not null,
+  name text null,
   content_id bigint not null,
   allowed_draw_count integer not null,
   used_draw_count integer not null default 0,
