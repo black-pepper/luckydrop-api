@@ -2,6 +2,8 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.domain.content.entity.ContentType;
+import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.dto.CodeVerifyResponse;
 import com.luckydrop.api.domain.invitationcode.dto.DrawStatus;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
@@ -17,13 +19,18 @@ import org.springframework.transaction.annotation.Transactional;
 public class CodeService {
 
     private final InvitationCodeRepository invitationCodeRepository;
+    private final ContentRepository contentRepository;
     private final DrawAvailabilityService drawAvailabilityService;
     private final ParticipationHistoryService participationHistoryService;
 
     @Transactional(readOnly = true)
     public CodeVerifyResponse verifyCode(String contentCode, String invitationCode) {
         InvitationCode code = invitationCodeRepository.findByContentCodeAndCodeWithContent(contentCode, invitationCode)
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
+                .orElseThrow(() -> contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGEBOX)
+                        ? new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID)
+                        : new DrawEventException(ErrorCode.CODE_NOT_FOUND));
+
+        code.getContent().requireRewardType();
 
         if (!code.isActive()) {
             throw new DrawEventException(ErrorCode.CODE_INACTIVE);
