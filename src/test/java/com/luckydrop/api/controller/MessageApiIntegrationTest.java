@@ -497,6 +497,8 @@ class MessageApiIntegrationTest {
         assertError(send(code, "entry"), 400, "CONTENT_EXPIRED");
         String invalid = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\",\"endAt\":\"2026-12-01T00:01:00Z\"}";
         assertError(mvc.perform(auth(json(put(path), invalid), owner)).andReturn(), 400, "CONTENT_PERIOD_INVALID");
+        String reversed = invalid.replace("2026-12-01T00:01:00Z\",\"endAt", "2026-12-01T00:02:00Z\",\"endAt");
+        assertError(mvc.perform(auth(json(put(path), reversed), owner)).andReturn(), 400, "CONTENT_PERIOD_INVALID");
         String clear = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"endAt\":null}";
         ok(mvc.perform(auth(json(put(path), clear), owner)).andReturn());
         assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("OPEN");
