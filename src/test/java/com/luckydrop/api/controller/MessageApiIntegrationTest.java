@@ -459,7 +459,6 @@ class MessageApiIntegrationTest {
         assertError(mvc.perform(auth(get("/api/manage/draw-results").param("contentCode", messageCode), owner))
                 .andReturn(), 400, "CONTENT_TYPE_INVALID");
         assertError(updateContent(messageCode, "DRAW"), 400, "CONTENT_TYPE_INVALID");
-        assertError(updateContent(messageCode, "MESSAGEBOX"), 400, "CONTENT_TYPE_INVALID");
 
         for (String type : List.of("DRAW", "QUIZ")) {
             String rewardCode = event(type, START, START);
@@ -474,6 +473,37 @@ class MessageApiIntegrationTest {
             assertThat(body(absent).path("errorCode").asString()).isEqualTo("CODE_NOT_FOUND");
             assertThat(data(ok(mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
                     .param("invitationCode", INVITE)).andReturn())).path("remainingCount").asInt()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void messageBasicInfoUpdateReplacesDatesAndControlsSubmission() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        invite(code, INVITE, 1, null);
+        String path = MANAGE + "/" + code;
+        String body = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\"}";
+        String visitor = createIdentity();
+        assertError(mvc.perform(auth(json(put(path), body), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        ok(mvc.perform(auth(json(put(path), body), owner)).andReturn());
+        assertThat(data(ok(manageGet(code))).path("title").asString()).isEqualTo("Changed");
+        assertThat(detail(code).path("description").asString()).isEqualTo("New question");
+        assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("SCHEDULED");
+        assertError(send(code, "entry"), 400, "CONTENT_NOT_STARTED");
+        String endOnly = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":null,\"endAt\":\"2026-12-01T00:01:00Z\"}";
+        ok(mvc.perform(auth(json(put(path), endOnly), owner)).andReturn());
+        assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("OPEN");
+        time.set(END);
+        assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("CLOSED");
+        assertError(send(code, "entry"), 400, "CONTENT_EXPIRED");
+        String invalid = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\",\"endAt\":\"2026-12-01T00:01:00Z\"}";
+        assertError(mvc.perform(auth(json(put(path), invalid), owner)).andReturn(), 400, "CONTENT_PERIOD_INVALID");
+        String clear = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"endAt\":null}";
+        ok(mvc.perform(auth(json(put(path), clear), owner)).andReturn());
+        assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("OPEN");
+        ok(send(code, "entry"));
+        for (String type : List.of("DRAW", "QUIZ")) {
+            String legacy = event(type, START, START);
+            ok(updateContent(legacy, type));
         }
     }
 

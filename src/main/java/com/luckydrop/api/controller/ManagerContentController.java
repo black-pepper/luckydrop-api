@@ -51,7 +51,7 @@ public class ManagerContentController {
         return ResponseEntity.ok(ApiResponse.ok(managerContentService.getContents()));
     }
 
-    @Operation(operationId = "update", summary = "콘텐츠 수정")
+    @Operation(operationId = "update", summary = "콘텐츠 수정", description = "전체 수정이며 날짜를 생략하거나 null로 지정하면 해당 날짜가 해제된다. MESSAGEBOX는 제목과 참여 질문이 필수이며 기간은 각각 선택 사항이다.")
     @PutMapping("/{contentCode}")
     public ResponseEntity<ApiResponse<ManagerContentResponse>> update(
             @PathVariable String contentCode,
