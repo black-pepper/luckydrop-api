@@ -458,7 +458,6 @@ class MessageApiIntegrationTest {
                 .andReturn(), 400, "CONTENT_TYPE_INVALID");
         assertError(mvc.perform(auth(get("/api/manage/draw-results").param("contentCode", messageCode), owner))
                 .andReturn(), 400, "CONTENT_TYPE_INVALID");
-        assertError(manageDelete(messageCode), 400, "CONTENT_TYPE_INVALID");
         assertError(updateContent(messageCode, "DRAW"), 400, "CONTENT_TYPE_INVALID");
         assertError(updateContent(messageCode, "MESSAGEBOX"), 400, "CONTENT_TYPE_INVALID");
 
@@ -476,6 +475,42 @@ class MessageApiIntegrationTest {
             assertThat(data(ok(mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
                     .param("invitationCode", INVITE)).andReturn())).path("remainingCount").asInt()).isEqualTo(2);
         }
+    }
+
+    @Test
+    void deletingMessageEventPreservesDataAndBlocksAccess() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        long invitation = invite(code, INVITE, 1, null);
+        long message = data(ok(send(code, "preserved"))).path("messageId").asLong();
+        ok(managePost(code + "/messages/draw"));
+        String other = createIdentity();
+        assertError(mvc.perform(auth(delete(MANAGE + "/" + code), other)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        assertThat(data(ok(manageDelete(code))).path("code").asString()).isEqualTo(code);
+        assertError(manageDelete(code), 404, "CONTENT_NOT_FOUND");
+        assertError(manageGet(code), 404, "CONTENT_NOT_FOUND");
+        assertThat(data(ok(mvc.perform(auth(get(MANAGE), owner)).andReturn())).toString()).doesNotContain(code);
+        assertError(mvc.perform(get(DRAW + code)).andReturn(), 404, "CONTENT_NOT_FOUND");
+        assertError(access(code, INVITE), 404, "CONTENT_NOT_FOUND");
+        assertError(send(code, "another"), 404, "CONTENT_NOT_FOUND");
+        assertError(reset(code, message), 404, "CONTENT_NOT_FOUND");
+        for (String path : List.of("/messages/summary", "/messages", "/messages/" + message)) {
+            assertError(manageGet(code + path), 404, "CONTENT_NOT_FOUND");
+        }
+        assertError(managePost(code + "/messages/draw"), 404, "CONTENT_NOT_FOUND");
+        assertError(manageDelete(code + "/messages/" + message), 404, "CONTENT_NOT_FOUND");
+        assertError(manageInvitationGet(invitation), 404, "DRAW_CODE_NOT_FOUND");
+        assertError(createInvitation(code, "NEW", 1, null), 404, "CONTENT_NOT_FOUND");
+        assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, message)).isEqualTo("preserved");
+        assertThat(jdbc.queryForObject("select drawn_at from messages where id = ?", Object.class, message)).isNotNull();
+        assertThat(jdbc.queryForObject("select code from invitation_codes where id = ?", String.class, invitation)).isEqualTo(INVITE);
+    }
+
+    @Test
+    void eventDeletionBlocksWaitingSubmission() throws Exception {
+        String code = event("MESSAGEBOX", null, null);
+        long invitation = invite(code, INVITE, 1, null);
+        raceBehindOwnerLock(code, () -> manageDelete(code), () -> send(code, "late"), 404, "CONTENT_NOT_FOUND");
+        assertThat(used(invitation)).isZero();
     }
 
     @Test

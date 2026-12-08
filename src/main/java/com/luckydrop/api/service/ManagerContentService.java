@@ -85,7 +85,6 @@ public class ManagerContentService {
     @Transactional
     public ManagerContentDeleteResponse delete(String contentCode) {
         Content content = getOwnedUpdatableContent(contentCode);
-        content.requireRewardType();
         content.delete();
         return new ManagerContentDeleteResponse(content.getCode());
     }
