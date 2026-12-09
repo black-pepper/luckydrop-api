@@ -4,6 +4,7 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.message.entity.SubmissionStatus;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,11 @@ public class ContentService {
     private final Clock clock;
 
     @Transactional(readOnly = true)
+    public boolean isMessage(String contentCode) {
+        return contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGE);
+    }
+
+    @Transactional(readOnly = true)
     public ParticipantContentDetailResponse getDetail(String contentCode) {
         Content content = contentRepository.findByCodeWithUser(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
@@ -29,7 +35,7 @@ public class ContentService {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
 
-        return new ParticipantContentDetailResponse(content, content.isMessageBox()
+        return new ParticipantContentDetailResponse(content, content.isMessage()
                 ? SubmissionStatus.at(content, OffsetDateTime.now(clock)) : null);
     }
 }

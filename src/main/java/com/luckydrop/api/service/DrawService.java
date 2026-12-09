@@ -7,7 +7,6 @@ import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
-import com.luckydrop.api.domain.drawresult.dto.DrawRequest;
 import com.luckydrop.api.domain.drawresult.dto.DrawResponse;
 import com.luckydrop.api.domain.drawresult.entity.DrawResult;
 import com.luckydrop.api.domain.drawresult.repository.DrawResultRepository;
@@ -17,6 +16,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Random;
 
@@ -32,15 +33,17 @@ public class DrawService {
     private final ParticipantInvitationService participantInvitationService;
     private final Random random = new Random();
 
+    private final Clock clock;
+
     @Transactional
-    public DrawResponse draw(DrawRequest request) {
-        if (contentRepository.existsByCodeAndType(request.getContentCode(), ContentType.MESSAGEBOX)) {
+    public DrawResponse draw(String contentCode, String invitationCodeValue) {
+        if (contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGE)) {
             throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
 
         InvitationCode invitationCode = invitationCodeRepository.findByContentCodeAndCodeWithLock(
-                        request.getContentCode(),
-                        request.getInvitationCode()
+                        contentCode,
+                        invitationCodeValue
                 )
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
 
@@ -92,26 +95,22 @@ public class DrawService {
     }
 
     private void validateInvitationCode(InvitationCode invitationCode) {
-        if (!invitationCode.isActive()) {
-            throw new DrawEventException(ErrorCode.CODE_INACTIVE);
-        }
-        if (invitationCode.isExpired()) {
-            throw new DrawEventException(ErrorCode.CODE_EXPIRED);
-        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        invitationCode.requireUsableAt(now);
         if (invitationCode.getContent().isDeleted()) {
             throw new DrawEventException(ErrorCode.CODE_INACTIVE);
         }
         if (invitationCode.hasNoRemaining()) {
             throw new DrawEventException(ErrorCode.CODE_NO_REMAINING);
         }
-        validateContentPeriod(invitationCode.getContent());
+        validateContentPeriod(invitationCode.getContent(), now);
     }
 
-    private void validateContentPeriod(Content content) {
-        if (content.isNotStartedYet()) {
+    private void validateContentPeriod(Content content, OffsetDateTime now) {
+        if (content.isNotStartedAt(now)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_STARTED);
         }
-        if (content.isAlreadyEnded()) {
+        if (content.hasEndedAt(now)) {
             throw new DrawEventException(ErrorCode.CONTENT_EXPIRED);
         }
     }

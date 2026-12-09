@@ -48,10 +48,26 @@ public class DrawRateLimitService {
         }
 
         String clientIp = resolveClientIp(request);
-        consumeAll(clientIp, List.of(
-                new RateLimitRule(RateLimitType.IP, clientIp, null, null, properties.getIpPerMinute()),
-                new RateLimitRule(RateLimitType.IP_CONTENT, clientIp, contentCode, null, properties.getIpContentPerMinute())
-        ));
+        consumeAll(clientIp, commonRules(clientIp, contentCode));
+    }
+
+    public void checkContentLookupBudget(HttpServletRequest request, String contentCode) {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        String clientIp = resolveClientIp(request);
+        // The shared verify route must resolve the type before choosing the invitation key.
+        // Reject exhausted common buckets before that lookup without charging the request twice.
+        List<RateLimitRule> rules = commonRules(clientIp, contentCode);
+        long waitNanos = rules.stream().filter(RateLimitRule::isEnabled)
+                .map(rule -> buckets.getIfPresent(rule.key()))
+                .filter(Objects::nonNull)
+                .mapToLong(this::nanosUntilAvailable)
+                .max()
+                .orElse(0L);
+        if (waitNanos > 0) {
+            throw rateLimitExceeded(waitNanos);
+        }
     }
 
     public void checkInvitationCodeRequest(HttpServletRequest request, String contentCode, String invitationCode) {
@@ -99,6 +115,18 @@ public class DrawRateLimitService {
         ));
     }
 
+    private List<RateLimitRule> commonRules(String clientIp, String contentCode) {
+        return List.of(
+                new RateLimitRule(RateLimitType.IP, clientIp, null, null, properties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT, clientIp, contentCode, null, properties.getIpContentPerMinute())
+        );
+    }
+
+    private long nanosUntilAvailable(Bucket bucket) {
+        EstimationProbe probe = bucket.estimateAbilityToConsume(1);
+        return probe.canBeConsumed() ? 0L : probe.getNanosToWaitForRefill();
+    }
+
     String resolveClientIp(HttpServletRequest request) {
         if (properties.isTrustXForwardedFor()) {
             String forwardedFor = request.getHeader(X_FORWARDED_FOR);
@@ -125,9 +153,7 @@ public class DrawRateLimitService {
                     .map(rule -> buckets.get(rule.key(), ignored -> newBucket(rule.limit())))
                     .toList();
             long nanosToWaitForRefill = activeBuckets.stream()
-                    .map(bucket -> bucket.estimateAbilityToConsume(1))
-                    .filter(probe -> !probe.canBeConsumed())
-                    .mapToLong(EstimationProbe::getNanosToWaitForRefill)
+                    .mapToLong(this::nanosUntilAvailable)
                     .max()
                     .orElse(0L);
             if (nanosToWaitForRefill > 0) {

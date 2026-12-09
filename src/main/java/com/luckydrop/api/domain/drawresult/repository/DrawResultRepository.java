@@ -6,19 +6,12 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 public interface DrawResultRepository extends JpaRepository<DrawResult, Long>, DrawResultRepositoryCustom {
 
-    @Query("""
-        SELECT dr
-        FROM DrawResult dr
-        JOIN FETCH dr.reward
-        JOIN FETCH dr.invitationCode
-        WHERE dr.content.code = :contentCode
-        ORDER BY dr.drawnAt DESC
-        """)
-    List<DrawResult> findAllByContentCodeOrderByDrawnAtDesc(@Param("contentCode") String contentCode);
+    Optional<DrawResult> findByContentIdAndId(Long contentId, Long id);
 
     @Query("""
         SELECT dr

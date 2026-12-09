@@ -17,6 +17,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 
@@ -47,7 +48,7 @@ class CodeServiceTest {
     @BeforeEach
     void setUp() {
         var invitations = new ParticipantInvitationService(invitationCodeRepository, contentRepository, participationHistoryService);
-        codeService = new CodeService(invitations, drawAvailabilityService);
+        codeService = new CodeService(invitations, drawAvailabilityService, Clock.systemUTC());
     }
 
     @Test

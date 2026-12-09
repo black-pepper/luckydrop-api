@@ -23,7 +23,7 @@ public class ParticipantInvitationService {
     public InvitationCode getDrawInvitation(String contentCode, String invitationCode) {
         InvitationCode code = invitationCodeRepository.findByContentCodeAndCodeWithContent(contentCode, invitationCode)
                 .orElseThrow(() -> new DrawEventException(
-                        contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGEBOX)
+                        contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGE)
                                 ? ErrorCode.CONTENT_TYPE_INVALID : ErrorCode.CODE_NOT_FOUND));
         code.getContent().requireRewardType();
         return code;

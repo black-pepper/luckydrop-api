@@ -6,8 +6,8 @@ import com.luckydrop.api.common.exception.GlobalExceptionHandler;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
-import com.luckydrop.api.domain.drawresult.dto.DrawRequest;
 import com.luckydrop.api.service.CodeService;
+import com.luckydrop.api.service.ParticipantMessageService;
 import com.luckydrop.api.service.ContentService;
 import com.luckydrop.api.service.DrawRateLimitService;
 import com.luckydrop.api.service.DrawService;
@@ -63,11 +63,14 @@ class DrawControllerTest {
     @MockitoBean
     private RewardService rewardService;
 
+    @MockitoBean
+    private ParticipantMessageService participantMessageService;
+
     @Test
     void contentDetailChecksRateLimitBeforeServiceCall() throws Exception {
         when(contentService.getDetail("CONTENT-001")).thenReturn(new ParticipantContentDetailResponse(
                 new Content("CONTENT-001", ContentType.DRAW, null, "Event", null)));
-        mockMvc.perform(get("/api/draw/contents/{contentCode}", "CONTENT-001"))
+        mockMvc.perform(get("/api/contents/{contentCode}", "CONTENT-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -77,9 +80,9 @@ class DrawControllerTest {
 
     @Test
     void verifyCodeChecksRateLimitBeforeServiceCall() throws Exception {
-        mockMvc.perform(get("/api/draw/verify")
-                        .param("contentCode", "CONTENT-001")
-                        .param("invitationCode", "INVITE-001"))
+        mockMvc.perform(post("/api/contents/CONTENT-001/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"invitationCode\":\"INVITE-001\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -93,8 +96,7 @@ class DrawControllerTest {
 
     @Test
     void rewardsChecksRateLimitBeforeServiceCall() throws Exception {
-        mockMvc.perform(get("/api/draw/rewards")
-                        .param("contentCode", "CONTENT-001")
+        mockMvc.perform(get("/api/contents/CONTENT-001/draw/rewards")
                         .param("invitationCode", "INVITE-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
@@ -109,8 +111,7 @@ class DrawControllerTest {
 
     @Test
     void resultsChecksRateLimitBeforeServiceCall() throws Exception {
-        mockMvc.perform(get("/api/draw/results")
-                        .param("contentCode", "CONTENT-001")
+        mockMvc.perform(get("/api/contents/CONTENT-001/draw/results")
                         .param("invitationCode", "INVITE-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
@@ -125,11 +126,10 @@ class DrawControllerTest {
 
     @Test
     void executeChecksRateLimitBeforeServiceCall() throws Exception {
-        mockMvc.perform(post("/api/draw/execute")
+        mockMvc.perform(post("/api/contents/CONTENT-001/draw/execute")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "contentCode": "CONTENT-001",
                                   "invitationCode": "INVITE-001"
                                 }
                                 """))
@@ -141,7 +141,7 @@ class DrawControllerTest {
                 eq("CONTENT-001"),
                 eq("INVITE-001")
         );
-        verify(drawService).draw(any(DrawRequest.class));
+        verify(drawService).draw("CONTENT-001", "INVITE-001");
     }
 
     @Test
@@ -150,7 +150,7 @@ class DrawControllerTest {
                 .when(drawRateLimitService)
                 .checkContentDetail(any(HttpServletRequest.class), eq("CONTENT-001"));
 
-        mockMvc.perform(get("/api/draw/contents/{contentCode}", "CONTENT-001"))
+        mockMvc.perform(get("/api/contents/{contentCode}", "CONTENT-001"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Retry-After", "60"))
                 .andExpect(jsonPath("$.success").value(false))

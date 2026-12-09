@@ -3,6 +3,7 @@ package com.luckydrop.api.service;
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.message.dto.MessageSubmissionResponse;
@@ -81,9 +82,7 @@ public class ParticipantMessageService {
 
     private Content getMessageContent(Optional<Content> candidate) {
         Content content = candidate.orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
-        if (!content.isMessageBox()) {
-            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
-        }
+        content.requireType(ContentType.MESSAGE);
         return content;
     }
 
@@ -102,12 +101,7 @@ public class ParticipantMessageService {
     }
 
     private void validateInvitation(InvitationCode invitation, OffsetDateTime now) {
-        if (!invitation.isActive()) {
-            throw new DrawEventException(ErrorCode.CODE_INACTIVE);
-        }
-        if (invitation.getExpiresAt() != null && !now.isBefore(invitation.getExpiresAt())) {
-            throw new DrawEventException(ErrorCode.CODE_EXPIRED);
-        }
+        invitation.requireUsableAt(now);
         if (invitation.getAllowedDrawCount() != 1) {
             throw new DrawEventException(ErrorCode.CODE_NOT_FOUND);
         }

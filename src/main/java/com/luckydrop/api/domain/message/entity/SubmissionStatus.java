@@ -8,10 +8,10 @@ public enum SubmissionStatus {
     SCHEDULED, OPEN, CLOSED;
 
     public static SubmissionStatus at(Content content, OffsetDateTime now) {
-        if (content.getStartAt() != null && now.isBefore(content.getStartAt())) {
+        if (content.isNotStartedAt(now)) {
             return SCHEDULED;
         }
-        if (content.getEndAt() != null && !now.isBefore(content.getEndAt())) {
+        if (content.hasEndedAt(now)) {
             return CLOSED;
         }
         return OPEN;

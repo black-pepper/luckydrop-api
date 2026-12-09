@@ -26,7 +26,6 @@ app:
       service-role-key: ${SUPABASE_SERVICE_ROLE_KEY}
     public-paths:
       - /error
-      - /api/draw/**
       - /actuator/health
       - /actuator/info
       - /swagger-ui/**

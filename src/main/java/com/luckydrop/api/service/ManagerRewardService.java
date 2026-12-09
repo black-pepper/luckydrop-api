@@ -7,7 +7,6 @@ import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.reward.dto.ManagerRewardResponse;
 import com.luckydrop.api.domain.reward.dto.RewardBatchCreateRequest;
 import com.luckydrop.api.domain.reward.dto.RewardBatchUpdateRequest;
-import com.luckydrop.api.domain.reward.dto.RewardCreateRequest;
 import com.luckydrop.api.domain.reward.dto.RewardUpdateRequest;
 import com.luckydrop.api.domain.reward.entity.Reward;
 import com.luckydrop.api.domain.reward.repository.RewardRepository;
@@ -36,19 +35,19 @@ public class ManagerRewardService {
     }
 
     @Transactional(readOnly = true)
-    public ManagerRewardResponse getReward(Long rewardId) {
-        return new ManagerRewardResponse(getOwnedReward(rewardId));
+    public ManagerRewardResponse getReward(String contentCode, Long rewardId) {
+        return new ManagerRewardResponse(getScopedReward(getOwnedContent(contentCode), rewardId));
     }
 
     @Transactional
-    public ManagerRewardResponse createReward(RewardCreateRequest request) {
-        Content content = getOwnedContent(request.getContentCode());
+    public ManagerRewardResponse createReward(String contentCode, RewardUpdateRequest request) {
+        Content content = getOwnedContent(contentCode);
         return new ManagerRewardResponse(rewardRepository.save(buildReward(request, content)));
     }
 
     @Transactional
-    public ManagerRewardResponse updateReward(Long rewardId, RewardUpdateRequest request) {
-        Reward reward = getOwnedReward(rewardId);
+    public ManagerRewardResponse updateReward(String contentCode, Long rewardId, RewardUpdateRequest request) {
+        Reward reward = getScopedReward(getOwnedContent(contentCode), rewardId);
         reward.update(
                 request.getName(),
                 request.getDescription(),
@@ -63,10 +62,11 @@ public class ManagerRewardService {
     }
 
     @Transactional
-    public List<ManagerRewardResponse> updateRewards(RewardBatchUpdateRequest request) {
+    public List<ManagerRewardResponse> updateRewards(String contentCode, RewardBatchUpdateRequest request) {
+        Content content = getOwnedContent(contentCode);
         return request.getRewards().stream()
                 .map(item -> {
-                    Reward reward = getOwnedReward(item.getRewardId());
+                    Reward reward = getScopedReward(content, item.getRewardId());
                     reward.update(
                             item.getName(),
                             item.getDescription(),
@@ -83,8 +83,8 @@ public class ManagerRewardService {
     }
 
     @Transactional
-    public List<ManagerRewardResponse> createRewards(RewardBatchCreateRequest request) {
-        Content content = getOwnedContent(request.getContentCode());
+    public List<ManagerRewardResponse> createRewards(String contentCode, RewardBatchCreateRequest request) {
+        Content content = getOwnedContent(contentCode);
         List<Reward> rewards = request.getRewards().stream()
                 .map(item -> buildReward(item, content))
                 .toList();
@@ -100,8 +100,8 @@ public class ManagerRewardService {
     }
 
     @Transactional
-    public void deleteReward(Long rewardId) {
-        Reward reward = getOwnedReward(rewardId);
+    public void deleteReward(String contentCode, Long rewardId) {
+        Reward reward = getScopedReward(getOwnedContent(contentCode), rewardId);
         reward.delete();
     }
 
@@ -120,13 +120,12 @@ public class ManagerRewardService {
     }
 
     private Content getOwnedContent(String contentCode) {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
         return contentRepository.findByCodeWithUser(contentCode)
                 .map(content -> {
                     if (content.isDeleted()) {
                         throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
                     }
-                    if (content.getUser() == null || !content.getUser().getId().equals(currentUserId)) {
+                    if (!currentUserService.isContentOwner(content)) {
                         throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
                     }
                     content.requireRewardType();
@@ -135,23 +134,8 @@ public class ManagerRewardService {
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
     }
 
-    private Reward getOwnedReward(Long rewardId) {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
-        return rewardRepository.findByIdWithContentAndUser(rewardId)
-                .map(reward -> {
-                    if (reward.isDeleted()) {
-                        throw new DrawEventException(ErrorCode.REWARD_NOT_FOUND);
-                    }
-                    if (reward.getContent() == null || reward.getContent().isDeleted()) {
-                        throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
-                    }
-                    if (reward.getContent().getUser() == null
-                            || !reward.getContent().getUser().getId().equals(currentUserId)) {
-                        throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
-                    }
-                    reward.getContent().requireRewardType();
-                    return reward;
-                })
+    private Reward getScopedReward(Content content, Long rewardId) {
+        return rewardRepository.findByContentIdAndId(content.getId(), rewardId)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.REWARD_NOT_FOUND));
     }
 }

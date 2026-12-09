@@ -2,6 +2,8 @@ package com.luckydrop.api.domain.participationhistory.dto;
 
 import com.luckydrop.api.domain.content.entity.Content;
 
+import java.time.OffsetDateTime;
+
 public enum ParticipationContentStatus {
     ACTIVE,
     SCHEDULED,
@@ -12,10 +14,11 @@ public enum ParticipationContentStatus {
         if (content.isDeleted()) {
             return DELETED;
         }
-        if (content.isNotStartedYet()) {
+        OffsetDateTime now = OffsetDateTime.now();
+        if (content.isNotStartedAt(now)) {
             return SCHEDULED;
         }
-        if (content.isAlreadyEnded()) {
+        if (content.hasEndedAt(now)) {
             return ENDED;
         }
         return ACTIVE;

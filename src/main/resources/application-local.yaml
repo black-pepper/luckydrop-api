@@ -20,7 +20,6 @@ app:
         - http://127.0.0.1:4173
     public-paths:
       - /error
-      - /api/draw/**
       - /actuator/health
       - /actuator/info
       - /swagger-ui/**

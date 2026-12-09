@@ -2,6 +2,7 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.user.dto.CurrentUser;
 import com.luckydrop.api.domain.user.dto.UserRequest;
 import com.luckydrop.api.domain.user.entity.User;
@@ -35,6 +36,10 @@ public class CurrentUserService {
     @Transactional(readOnly = true)
     public Optional<User> findCurrentUserEntity() {
         return userRepository.findByAuthIdAndDeletedAtIsNull(currentUserAuthIdProvider.getCurrentAuthId());
+    }
+
+    public boolean isContentOwner(Content content) {
+        return findCurrentUserEntity().filter(user -> content.isOwnedBy(user.getId())).isPresent();
     }
 
     @Transactional
