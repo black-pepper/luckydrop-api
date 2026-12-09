@@ -59,8 +59,6 @@ public class Message {
     }
 
     public void delete(OffsetDateTime now) {
-        body = null;
         deletedAt = now;
-        updatedAt = now;
     }
 }

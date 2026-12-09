@@ -57,8 +57,8 @@ class ManagerInvitationCodeServiceTest {
 
         when(currentUserService.getCurrentUserEntity()).thenReturn(currentUser);
         when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
-        when(invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(10L, "INVITE-001")).thenReturn(false);
-        when(invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(10L, "INVITE-002")).thenReturn(false);
+        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-001")).thenReturn(false);
+        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-002")).thenReturn(false);
         when(invitationCodeRepository.saveAll(anyList())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             List<InvitationCode> invitationCodes = invocation.getArgument(0);
@@ -116,8 +116,8 @@ class ManagerInvitationCodeServiceTest {
 
         when(currentUserService.getCurrentUserEntity()).thenReturn(currentUser);
         when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
-        when(invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(10L, "INVITE-001")).thenReturn(false);
-        when(invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(10L, "INVITE-002")).thenReturn(true);
+        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-001")).thenReturn(false);
+        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-002")).thenReturn(true);
 
         assertThatThrownBy(() -> managerInvitationCodeService.createInvitationCodes(request))
                 .isInstanceOf(DrawEventException.class)

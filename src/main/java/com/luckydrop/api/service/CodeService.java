@@ -49,12 +49,8 @@ public class CodeService {
         try {
             participationHistoryService.recordCurrentUserAccessIfAuthenticated(code.getContent(), code.getCode());
         } catch (Exception e) {
-            log.warn(
-                    "Failed to record participation history - contentCode: {}, invitationCode: {}",
-                    code.getContent().getCode(),
-                    code.getCode(),
-                    e
-            );
+            log.warn("Failed to record participation history: contentId={}, exceptionType={}",
+                    code.getContent().getId(), e.getClass().getSimpleName());
         }
     }
 }

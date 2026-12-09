@@ -190,7 +190,7 @@ class MessageApiIntegrationTest {
         assertError(managePost(code + "/messages/draw"), 409, "NO_UNDRAWN_MESSAGE");
         assertThat(data(ok(access(code, "t-010_ab")))).isEqualTo(created);
         assertThat(used(invitationId)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, firstId)).isNull();
+        assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, firstId)).isEqualTo("내 메시지 🧧");
 
         assertThat(data(ok(reset(code, firstId))).path("submitted").asBoolean()).isFalse();
         assertThat(used(invitationId)).isZero();
@@ -350,13 +350,9 @@ class MessageApiIntegrationTest {
             jdbc.update("update invitation_codes set used_draw_count = 2 where id = ?", id);
             MvcResult lowerResult = mvc.perform(auth(json(put(INVITATIONS + "/" + id),
                     "{\"name\":\"Guest\",\"active\":true,\"allowedDrawCount\":1}"), owner)).andReturn();
-            if (POSTGRES_URL == null) {
-                JsonNode lower = data(ok(lowerResult));
-                assertThat(lower.path("allowedDrawCount").asInt()).isEqualTo(1);
-                assertThat(lower.path("usedDrawCount").asInt()).isEqualTo(2);
-            } else {
-                assertError(lowerResult, 500, "INTERNAL_ERROR");
-            }
+            assertError(lowerResult, 400, "VALIDATION_FAILED");
+            assertThat(body(lowerResult).path("fieldErrors").has("allowedDrawCount")).isTrue();
+            assertThat(used(id)).isEqualTo(2);
             String batchPrefix = "{\"contentCode\":\"" + code + "\",\"invitationCodes\":[{\"code\":\"B\",\"name\":\"Guest\"";
             assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + "}]}"), owner)).andReturn(), 400, "VALIDATION_FAILED");
             assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + ",\"allowedDrawCount\":-1}]}"), owner)).andReturn(), 400, "VALIDATION_FAILED");

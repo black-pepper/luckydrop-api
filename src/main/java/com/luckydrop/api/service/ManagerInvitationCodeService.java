@@ -62,7 +62,7 @@ public class ManagerInvitationCodeService {
             }
         } else {
             validateCount(request.getAllowedDrawCount(), true);
-            if (invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(content.getId(), code)) {
+            if (invitationCodeRepository.existsIncludingDeleted(content.getId(), code)) {
                 throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
             }
         }
@@ -104,6 +104,9 @@ public class ManagerInvitationCodeService {
             invitationCode.updateMessageInvitation(request.getName(), request.getActive());
         } else {
             validateCount(request.getAllowedDrawCount(), false);
+            if (request.getAllowedDrawCount() < invitationCode.getUsedDrawCount()) {
+                throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수는 이미 사용한 횟수 이상이어야 합니다.");
+            }
             invitationCode.update(
                     request.getName(),
                     request.getAllowedDrawCount(),
@@ -140,7 +143,7 @@ public class ManagerInvitationCodeService {
 
         boolean hasExistingCode = items.stream()
                 .map(InvitationCodeBatchCreateItem::getCode)
-                .anyMatch(code -> invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(contentId, code));
+                .anyMatch(code -> invitationCodeRepository.existsIncludingDeleted(contentId, code));
         if (hasExistingCode) {
             throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
         }

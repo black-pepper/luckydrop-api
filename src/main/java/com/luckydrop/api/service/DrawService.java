@@ -73,13 +73,7 @@ public class DrawService {
         invitationCode.use();
         recordParticipationHistory(invitationCode);
 
-        log.info(
-                "Draw completed - contentCode: {}, invitationCode: {}, reward: {}, drawNo: {}",
-                request.getContentCode(),
-                request.getInvitationCode(),
-                selectedReward.getName(),
-                drawNo
-        );
+        log.info("Draw completed: resultId={}", result.getId());
 
         return new DrawResponse(result, invitationCode.getRemainingCount());
     }
@@ -104,12 +98,8 @@ public class DrawService {
                     invitationCode.getCode()
             );
         } catch (Exception e) {
-            log.warn(
-                    "Failed to record participation history - contentCode: {}, invitationCode: {}",
-                    invitationCode.getContent().getCode(),
-                    invitationCode.getCode(),
-                    e
-            );
+            log.warn("Failed to record participation history: contentId={}, exceptionType={}",
+                    invitationCode.getContent().getId(), e.getClass().getSimpleName());
         }
     }
 
