@@ -21,6 +21,9 @@ public interface ContentRepository extends JpaRepository<Content, Long> {
 
     boolean existsByCodeAndType(String code, ContentType type);
 
+    @Query("SELECT c.type FROM Content c WHERE c.code = :code")
+    Optional<ContentType> findActiveTypeByCode(@Param("code") String code);
+
     @Query("SELECT c FROM Content c LEFT JOIN FETCH c.user WHERE c.code = :code")
     Optional<Content> findByCodeWithUser(@Param("code") String code);
 

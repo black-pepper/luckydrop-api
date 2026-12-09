@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -22,8 +23,8 @@ public class ContentService {
     private final Clock clock;
 
     @Transactional(readOnly = true)
-    public boolean isMessage(String contentCode) {
-        return contentRepository.existsByCodeAndType(contentCode, ContentType.MESSAGE);
+    public Optional<ContentType> findActiveType(String contentCode) {
+        return contentRepository.findActiveTypeByCode(contentCode);
     }
 
     @Transactional(readOnly = true)

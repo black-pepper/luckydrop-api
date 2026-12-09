@@ -277,6 +277,51 @@ class MessageApiIntegrationTest {
     }
 
     @Test
+    void verifyDistinguishesMissingContentFromMissingInvitationForBothTypes() throws Exception {
+        for (String type : List.of("DRAW", "MESSAGE")) {
+            String code = event(type, null, null);
+            assertError(access(code + "-MISSING", INVITE), 404, "CONTENT_NOT_FOUND");
+            assertError(access(code, INVITE), 404, "CODE_NOT_FOUND");
+            long invitation = invite(code, INVITE, 1, null);
+            ok(access(code, INVITE));
+            ok(manageDelete(code + "/invitation-codes/" + invitation));
+            assertError(access(code, INVITE), 404, "CODE_NOT_FOUND");
+            invite(code, "AVAILABLE", 1, null);
+            ok(manageDelete(code));
+            assertError(access(code, "AVAILABLE"), 404, "CONTENT_NOT_FOUND");
+            assertError(access(code, INVITE), 404, "CONTENT_NOT_FOUND");
+        }
+    }
+
+    @Test
+    void verifyChargesRepeatedMissingAndDeletedContentRequests() throws Exception {
+        assertVerifyRateLimitedAfterTenFailures("MISSING-CONTENT-RATE", INVITE, INVITE, "CONTENT_NOT_FOUND");
+        String deleted = event("MESSAGE", null, null);
+        invite(deleted, INVITE, 1, null);
+        ok(manageDelete(deleted));
+        assertVerifyRateLimitedAfterTenFailures(deleted, INVITE, INVITE, "CONTENT_NOT_FOUND");
+    }
+
+    @Test
+    void verifyChargesMissingInvitationsUsingTheContentTypeCodeRules() throws Exception {
+        String draw = event("DRAW", null, null);
+        assertVerifyRateLimitedAfterTenFailures(draw, INVITE, INVITE, "CODE_NOT_FOUND");
+
+        String message = event("MESSAGE", null, null);
+        assertVerifyRateLimitedAfterTenFailures(message, INVITE, " t-010_ab ", "CODE_NOT_FOUND");
+    }
+
+    private void assertVerifyRateLimitedAfterTenFailures(String content, String code, String codeVariant,
+                                                         String errorCode) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            assertError(access(content, i % 2 == 0 ? code : codeVariant), 404, errorCode);
+        }
+        MvcResult limited = access(content, code);
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
+    @Test
     void invalidInvitationCodesAreRejected() throws Exception {
         String code = event("MESSAGE", null, null);
         assertError(access(code, "x".repeat(101)), 400, "VALIDATION_FAILED");
@@ -516,7 +561,7 @@ class MessageApiIntegrationTest {
         assertError(manageGet(code), 404, "CONTENT_NOT_FOUND");
         assertThat(data(ok(mvc.perform(auth(get(MANAGE), owner)).andReturn())).toString()).doesNotContain(code);
         assertError(mvc.perform(get(DRAW + code)).andReturn(), 404, "CONTENT_NOT_FOUND");
-        assertError(access(code, INVITE), 404, "CODE_NOT_FOUND");
+        assertError(access(code, INVITE), 404, "CONTENT_NOT_FOUND");
         assertError(send(code, "another"), 404, "CONTENT_NOT_FOUND");
         assertError(reset(code, message), 404, "CONTENT_NOT_FOUND");
         for (String path : List.of("/message/summary", "/message", "/message/" + message)) {
@@ -582,6 +627,24 @@ class MessageApiIntegrationTest {
 
         JsonNode verify = paths.path(participant + "/verify").path("post");
         assertThat(verify.path("operationId").asString()).isEqualTo("verifyInvitation");
+        JsonNode notFound = verify.path("responses").path("404");
+        assertThat(notFound.path("description").asString())
+                .contains("CONTENT_NOT_FOUND는 콘텐츠가 없거나 삭제된 경우", "CODE_NOT_FOUND는 유효한 콘텐츠의 초대가 없거나 폐기된 경우");
+        JsonNode notFoundJson = notFound.path("content").path("application/json");
+        assertThat(notFoundJson.path("schema").path("$ref").asString()).isEqualTo("#/components/schemas/ApiResponseVoid");
+        JsonNode notFoundSchema = dereference(spec, notFoundJson.path("schema"));
+        assertThat(notFoundSchema.path("properties").propertyNames())
+                .contains("success", "message", "errorCode", "fieldErrors");
+        JsonNode examples = notFoundJson.path("examples");
+        assertThat(examples.propertyNames()).containsExactlyInAnyOrder("CONTENT_NOT_FOUND", "CODE_NOT_FOUND");
+        for (String errorCode : List.of("CONTENT_NOT_FOUND", "CODE_NOT_FOUND")) {
+            JsonNode example = examples.path(errorCode).path("value");
+            assertThat(example.propertyNames()).containsExactlyInAnyOrder("success", "message", "errorCode");
+            assertThat(example.path("success").isBoolean()).isTrue();
+            assertThat(example.path("success").asBoolean()).isFalse();
+            assertThat(example.path("errorCode").asString()).isEqualTo(errorCode);
+            assertThat(example.path("message").asString()).isNotBlank();
+        }
         JsonNode request = dereference(spec, verify.path("requestBody").path("content")
                 .path("application/json").path("schema"));
         assertThat(request.path("properties").propertyNames()).containsExactly("invitationCode");

@@ -24,9 +24,12 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.Optional;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -80,18 +83,22 @@ class DrawControllerTest {
 
     @Test
     void verifyCodeChecksRateLimitBeforeServiceCall() throws Exception {
+        when(contentService.findActiveType("CONTENT-001")).thenReturn(Optional.of(ContentType.DRAW));
         mockMvc.perform(post("/api/contents/CONTENT-001/verify")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"invitationCode\":\"INVITE-001\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        verify(drawRateLimitService).checkInvitationCodeRequest(
+        var order = inOrder(drawRateLimitService, contentService, codeService);
+        order.verify(drawRateLimitService).checkContentLookupBudget(any(HttpServletRequest.class), eq("CONTENT-001"));
+        order.verify(contentService).findActiveType("CONTENT-001");
+        order.verify(drawRateLimitService).checkInvitationCodeRequest(
                 any(HttpServletRequest.class),
                 eq("CONTENT-001"),
                 eq("INVITE-001")
         );
-        verify(codeService).verifyCode("CONTENT-001", "INVITE-001");
+        order.verify(codeService).verifyCode("CONTENT-001", "INVITE-001");
     }
 
     @Test

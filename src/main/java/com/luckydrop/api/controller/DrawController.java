@@ -1,7 +1,10 @@
 package com.luckydrop.api.controller;
 
+import com.luckydrop.api.common.exception.DrawEventException;
+import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.response.ApiResponse;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationAccessRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
@@ -17,6 +20,9 @@ import com.luckydrop.api.service.ParticipantMessageService;
 import com.luckydrop.api.service.RewardService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -48,13 +54,33 @@ public class DrawController {
 
     @Operation(operationId = "verifyInvitation", summary = "초대 코드 검증",
             description = "사용 횟수를 차감하지 않는다. DRAW에서 인증된 참가자의 접속 이력을 기록한다.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+            description = "초대 코드 검증 성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
+            description = "CONTENT_NOT_FOUND는 콘텐츠가 없거나 삭제된 경우, CODE_NOT_FOUND는 유효한 콘텐츠의 초대가 없거나 폐기된 경우다.",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid"),
+                    examples = {
+                            @ExampleObject(name = "CONTENT_NOT_FOUND", value = """
+                                    {"success":false,"message":"존재하지 않는 콘텐츠입니다.","errorCode":"CONTENT_NOT_FOUND"}
+                                    """),
+                            @ExampleObject(name = "CODE_NOT_FOUND", value = """
+                                    {"success":false,"message":"존재하지 않는 코드입니다.","errorCode":"CODE_NOT_FOUND"}
+                                    """)
+                    }))
     @PostMapping("/verify")
     public ResponseEntity<ApiResponse<InvitationVerifyResponse>> verifyInvitation(
             HttpServletRequest httpServletRequest,
             @PathVariable @NotBlank String contentCode,
             @RequestBody @Valid InvitationAccessRequest request) {
         drawRateLimitService.checkContentLookupBudget(httpServletRequest, contentCode);
-        boolean message = contentService.isMessage(contentCode);
+        var type = contentService.findActiveType(contentCode);
+        if (type.isEmpty()) {
+            // Missing content still uses the existing request buckets and the unmodified invitation key.
+            drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, request.invitationCode());
+            throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
+        }
+        boolean message = type.get() == ContentType.MESSAGE;
         String invitationCode = message
                 ? InvitationCode.normalizeMessageCode(request.invitationCode()) : request.invitationCode();
         drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, invitationCode);

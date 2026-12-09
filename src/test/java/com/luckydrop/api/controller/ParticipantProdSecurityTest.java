@@ -47,7 +47,7 @@ class ParticipantProdSecurityTest {
         mvc.perform(post(content + "/verify").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"invitationCode\":\"INVITE\"}"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("CODE_NOT_FOUND"));
+                .andExpect(jsonPath("$.errorCode").value("CONTENT_NOT_FOUND"));
         mvc.perform(post(content + "/draw/execute").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"invitationCode\":\"INVITE\"}"))
                 .andExpect(status().isNotFound())
