@@ -13,10 +13,10 @@ import com.luckydrop.api.domain.drawresult.entity.DrawResult;
 import com.luckydrop.api.domain.drawresult.repository.DrawResultRepository;
 import com.luckydrop.api.domain.reward.entity.Reward;
 import com.luckydrop.api.domain.user.entity.User;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -51,8 +51,13 @@ class DrawServiceTest {
     @Mock
     private ContentRepository contentRepository;
 
-    @InjectMocks
     private DrawService drawService;
+
+    @BeforeEach
+    void setUp() {
+        var invitations = new ParticipantInvitationService(invitationCodeRepository, contentRepository, participationHistoryService);
+        drawService = new DrawService(invitationCodeRepository, contentRepository, drawResultRepository, drawAvailabilityService, invitations);
+    }
 
     @Test
     void drawSucceedsWhenContentCodeAndInvitationCodeMatch() {

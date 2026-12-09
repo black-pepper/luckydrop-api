@@ -5,7 +5,6 @@ import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
-import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import com.luckydrop.api.domain.message.dto.MessageSubmissionResponse;
 import com.luckydrop.api.domain.message.entity.Message;
 import com.luckydrop.api.domain.message.entity.SubmissionStatus;
@@ -27,14 +26,14 @@ public class ParticipantMessageService {
     private static final String EXTRA_TRIM_WHITESPACE = "\t\n\r\f\u000B\u2028\u2029\uFEFF";
 
     private final ContentRepository contentRepository;
-    private final InvitationCodeRepository invitationCodeRepository;
+    private final ParticipantInvitationService participantInvitationService;
     private final MessageRepository messageRepository;
     private final Clock clock;
 
     @Transactional(readOnly = true)
     public MessageSubmissionResponse getAccess(String contentCode, String invitationCode) {
         Content content = getMessageContent(contentRepository.findByCodeWithUser(contentCode));
-        InvitationCode invitation = getInvitation(content, invitationCode);
+        InvitationCode invitation = participantInvitationService.getMessageInvitation(content, invitationCode);
         OffsetDateTime now = OffsetDateTime.now(clock);
         validateInvitation(invitation, now);
         SubmissionStatus status = SubmissionStatus.at(content, now);
@@ -48,7 +47,7 @@ public class ParticipantMessageService {
     public MessageSubmissionResponse submit(String contentCode, String invitationCode, String body) {
         validateBody(body);
         Content content = getMessageContent(contentRepository.findByCodeForUpdate(contentCode));
-        InvitationCode invitation = getInvitation(content, invitationCode);
+        InvitationCode invitation = participantInvitationService.getMessageInvitation(content, invitationCode);
         OffsetDateTime now = OffsetDateTime.now(clock);
         validateInvitation(invitation, now);
         requireOpen(content, now);
@@ -64,7 +63,7 @@ public class ParticipantMessageService {
     @Transactional
     public MessageSubmissionResponse reset(String contentCode, String invitationCode, Long messageId) {
         Content content = getMessageContent(contentRepository.findByCodeForUpdate(contentCode));
-        InvitationCode invitation = getInvitation(content, invitationCode);
+        InvitationCode invitation = participantInvitationService.getMessageInvitation(content, invitationCode);
         OffsetDateTime now = OffsetDateTime.now(clock);
         validateInvitation(invitation, now);
         requireOpen(content, now);
@@ -86,11 +85,6 @@ public class ParticipantMessageService {
             throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
         return content;
-    }
-
-    private InvitationCode getInvitation(Content content, String normalizedCode) {
-        return invitationCodeRepository.findByContentIdAndCode(content.getId(), normalizedCode)
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
     }
 
     private static boolean cannotStore(int cp) {

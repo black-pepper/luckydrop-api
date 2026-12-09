@@ -29,7 +29,7 @@ public class DrawService {
     private final ContentRepository contentRepository;
     private final DrawResultRepository drawResultRepository;
     private final DrawAvailabilityService drawAvailabilityService;
-    private final ParticipationHistoryService participationHistoryService;
+    private final ParticipantInvitationService participantInvitationService;
     private final Random random = new Random();
 
     @Transactional
@@ -71,7 +71,7 @@ public class DrawService {
         drawResultRepository.save(result);
 
         invitationCode.use();
-        recordParticipationHistory(invitationCode);
+        participantInvitationService.recordDrawAccess(invitationCode);
 
         log.info("Draw completed: resultId={}", result.getId());
 
@@ -89,18 +89,6 @@ public class DrawService {
             }
         }
         return rewards.get(rewards.size() - 1);
-    }
-
-    private void recordParticipationHistory(InvitationCode invitationCode) {
-        try {
-            participationHistoryService.recordCurrentUserAccessIfAuthenticated(
-                    invitationCode.getContent(),
-                    invitationCode.getCode()
-            );
-        } catch (Exception e) {
-            log.warn("Failed to record participation history: contentId={}, exceptionType={}",
-                    invitationCode.getContent().getId(), e.getClass().getSimpleName());
-        }
     }
 
     private void validateInvitationCode(InvitationCode invitationCode) {
