@@ -1,22 +1,16 @@
 package com.luckydrop.api.controller;
 
-import com.luckydrop.api.common.exception.DrawEventException;
-import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.response.ApiResponse;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
-import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationAccessRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
-import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.drawresult.dto.DrawResponse;
 import com.luckydrop.api.domain.drawresult.dto.DrawResultResponse;
 import com.luckydrop.api.domain.reward.dto.RewardResponse;
-import com.luckydrop.api.service.CodeService;
 import com.luckydrop.api.service.ContentService;
 import com.luckydrop.api.service.DrawRateLimitService;
 import com.luckydrop.api.service.DrawService;
 import com.luckydrop.api.service.ResultService;
-import com.luckydrop.api.service.ParticipantMessageService;
 import com.luckydrop.api.service.RewardService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -44,13 +38,11 @@ import java.util.List;
 @RequiredArgsConstructor
 public class DrawController {
 
-    private final CodeService codeService;
     private final ContentService contentService;
     private final DrawRateLimitService drawRateLimitService;
     private final DrawService drawService;
     private final ResultService resultService;
     private final RewardService rewardService;
-    private final ParticipantMessageService participantMessageService;
 
     @Operation(operationId = "verifyInvitation", summary = "초대 코드 검증",
             description = "사용 횟수를 차감하지 않는다. DRAW에서 인증된 참가자의 접속 이력을 기록한다.")
@@ -74,20 +66,8 @@ public class DrawController {
             @PathVariable @NotBlank String contentCode,
             @RequestBody @Valid InvitationAccessRequest request) {
         drawRateLimitService.checkContentLookupBudget(httpServletRequest, contentCode);
-        var type = contentService.findActiveType(contentCode);
-        if (type.isEmpty()) {
-            // Missing content still uses the existing request buckets and the unmodified invitation key.
-            drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, request.invitationCode());
-            throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
-        }
-        boolean message = type.get() == ContentType.MESSAGE;
-        String invitationCode = message
-                ? InvitationCode.normalizeMessageCode(request.invitationCode()) : request.invitationCode();
-        drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, invitationCode);
-        InvitationVerifyResponse response = message
-                ? new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode))
-                : new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
-        return privateResponse(response);
+        return privateResponse(contentService.verifyInvitation(contentCode, request.invitationCode(),
+                code -> drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, code)));
     }
 
     @Operation(operationId = "executeRewardDraw", summary = "추첨 실행", description = "콘텐츠 코드와 초대 코드를 함께 받아 해당 참가자 기준으로 실제 추첨을 수행한다.")

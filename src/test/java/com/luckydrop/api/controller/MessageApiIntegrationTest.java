@@ -303,6 +303,20 @@ class MessageApiIntegrationTest {
     }
 
     @Test
+    void verifyChargesUnsupportedContentUsingTheUnmodifiedCode() throws Exception {
+        String content = event("DRAW", null, null);
+        invite(content, INVITE, 1, null);
+        jdbc.update("update contents set type = 'QUIZ' where code = ?", content);
+        for (int i = 0; i < 10; i++) {
+            assertError(access(content, INVITE), 400, "CONTENT_TYPE_INVALID");
+        }
+        MvcResult limited = access(content, INVITE);
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+        assertError(access(content, " t-010_ab "), 404, "CODE_NOT_FOUND");
+    }
+
+    @Test
     void verifyChargesMissingInvitationsUsingTheContentTypeCodeRules() throws Exception {
         String draw = event("DRAW", null, null);
         assertVerifyRateLimitedAfterTenFailures(draw, INVITE, INVITE, "CODE_NOT_FOUND");
@@ -885,6 +899,47 @@ class MessageApiIntegrationTest {
         assertThat(status(mvc.perform(auth(get("/api/draw/contents/" + code), owner)).andReturn())).isEqualTo(404);
         assertError(mvc.perform(post(DRAW + code + "/draw/results")).andReturn(), 401, "UNAUTHORIZED");
         assertError(mvc.perform(get(invitationPath(code))).andReturn(), 401, "UNAUTHORIZED");
+    }
+
+    @Test
+    void strictBodyTypesKeepMalformedInputSeparateFromBeanValidation() throws Exception {
+        String code = event("MESSAGE", null, null);
+        long invitation = invite(code, INVITE, 1, null);
+        String invitePath = invitationPath(code);
+        for (String count : List.of("1.0", "true", "\"\"", "\" \"", "\"1\"", "[]", "[1]", "{}")) {
+            String item = "{\"code\":\"B\",\"name\":\"Guest\",\"allowedDrawCount\":" + count + "}";
+            MvcResult malformed = manageJson(post(invitePath + "/batch"), "{\"invitationCodes\":[" + item + "]}");
+            assertError(malformed, 400, "VALIDATION_FAILED");
+            assertThat(body(malformed).has("fieldErrors")).isFalse();
+        }
+        MvcResult blankName = manageJson(post(invitePath + "/batch"),
+                "{\"invitationCodes\":[{\"code\":\"B\",\"name\":\" \"}]}");
+        assertError(blankName, 400, "VALIDATION_FAILED");
+        assertThat(body(blankName).path("fieldErrors").has("invitationCodes[0].name")).isTrue();
+        for (String id : List.of("\"1\"", "1.0", "[]", "[1]", "\" \"", "null")) {
+            String reset = "{\"invitationCode\":\"T-010_AB\",\"messageId\":" + id + "}";
+            assertError(mvc.perform(json(post(DRAW + code + "/message/reset"), reset)).andReturn(),
+                    400, "VALIDATION_FAILED");
+        }
+        assertError(manageJson(put(invitePath + "/" + invitation),
+                "{\"name\":\"Guest\",\"active\":1}"), 400, "VALIDATION_FAILED");
+
+        for (String time : List.of("0.5", "\"0\"", "\"0.5\"", "[]", "[\"2026-12-01T00:00:00Z\"]",
+                "\"\"", "\" \"", "\" 2026-12-01T00:00:00Z \"", "\"2026-12-01T00:00:00+0900\"")) {
+            String request = "{\"type\":\"MESSAGE\",\"title\":\"Question\",\"startAt\":" + time + "}";
+            assertError(manageJson(post(MANAGE), request), 400, "VALIDATION_FAILED");
+        }
+        ok(manageJson(post(MANAGE),
+                "{\"type\":\"MESSAGE\",\"title\":\"Question\",\"startAt\":\"2026-12-01T09:00:00+09:00\"}"));
+
+        MvcResult yaml = mvc.perform(auth(post(invitePath + "/batch").contentType("application/yaml")
+                .content("""
+                        invitationCodes:
+                        - code: B
+                          name: Guest
+                          allowedDrawCount: "1"
+                        """), owner)).andReturn();
+        assertError(yaml, 400, "VALIDATION_FAILED");
     }
 
     @Test

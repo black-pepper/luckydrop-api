@@ -3,9 +3,10 @@ package com.luckydrop.api.controller;
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.exception.GlobalExceptionHandler;
-import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
+import com.luckydrop.api.config.ClockConfig;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
+import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.service.CodeService;
 import com.luckydrop.api.service.ParticipantMessageService;
 import com.luckydrop.api.service.ContentService;
@@ -41,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(DrawController.class)
 @AutoConfigureMockMvc(addFilters = false)
-@Import(GlobalExceptionHandler.class)
+@Import({GlobalExceptionHandler.class, ClockConfig.class, ContentService.class})
 @ActiveProfiles("local")
 class DrawControllerTest {
 
@@ -52,7 +53,7 @@ class DrawControllerTest {
     private CodeService codeService;
 
     @MockitoBean
-    private ContentService contentService;
+    private ContentRepository contentRepository;
 
     @MockitoBean
     private DrawRateLimitService drawRateLimitService;
@@ -71,28 +72,28 @@ class DrawControllerTest {
 
     @Test
     void contentDetailChecksRateLimitBeforeServiceCall() throws Exception {
-        when(contentService.getDetail("CONTENT-001")).thenReturn(new ParticipantContentDetailResponse(
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(
                 new Content("CONTENT-001", ContentType.DRAW, null, "Event", null)));
         mockMvc.perform(get("/api/contents/{contentCode}", "CONTENT-001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
         verify(drawRateLimitService).checkContentDetail(any(HttpServletRequest.class), eq("CONTENT-001"));
-        verify(contentService).getDetail("CONTENT-001");
+        verify(contentRepository).findByCodeWithUser("CONTENT-001");
     }
 
     @Test
     void verifyCodeChecksRateLimitBeforeServiceCall() throws Exception {
-        when(contentService.findActiveType("CONTENT-001")).thenReturn(Optional.of(ContentType.DRAW));
+        when(contentRepository.findActiveTypeByCode("CONTENT-001")).thenReturn(Optional.of(ContentType.DRAW));
         mockMvc.perform(post("/api/contents/CONTENT-001/verify")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"invitationCode\":\"INVITE-001\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
-        var order = inOrder(drawRateLimitService, contentService, codeService);
+        var order = inOrder(drawRateLimitService, contentRepository, codeService);
         order.verify(drawRateLimitService).checkContentLookupBudget(any(HttpServletRequest.class), eq("CONTENT-001"));
-        order.verify(contentService).findActiveType("CONTENT-001");
+        order.verify(contentRepository).findActiveTypeByCode("CONTENT-001");
         order.verify(drawRateLimitService).checkInvitationCodeRequest(
                 any(HttpServletRequest.class),
                 eq("CONTENT-001"),
@@ -163,6 +164,6 @@ class DrawControllerTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message").value("요청이 너무 많습니다. 잠시 후 다시 시도해주세요."));
 
-        verify(contentService, never()).getDetail("CONTENT-001");
+        verify(contentRepository, never()).findByCodeWithUser("CONTENT-001");
     }
 }

@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -21,6 +22,7 @@ public interface ContentRepository extends JpaRepository<Content, Long> {
 
     boolean existsByCodeAndType(String code, ContentType type);
 
+    @Transactional(readOnly = true)
     @Query("SELECT c.type FROM Content c WHERE c.code = :code")
     Optional<ContentType> findActiveTypeByCode(@Param("code") String code);
 
