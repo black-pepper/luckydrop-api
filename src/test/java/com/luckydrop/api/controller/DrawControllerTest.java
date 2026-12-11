@@ -87,7 +87,7 @@ class DrawControllerTest {
         when(contentRepository.findActiveTypeByCode("CONTENT-001")).thenReturn(Optional.of(ContentType.DRAW));
         mockMvc.perform(post("/api/contents/CONTENT-001/verify")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"invitationCode\":\"INVITE-001\"}"))
+                        .content("{\"invitationCode\":\" invite-001 \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -105,7 +105,7 @@ class DrawControllerTest {
     @Test
     void rewardsChecksRateLimitBeforeServiceCall() throws Exception {
         mockMvc.perform(get("/api/contents/CONTENT-001/draw/rewards")
-                        .param("invitationCode", "INVITE-001"))
+                        .param("invitationCode", " invite-001 "))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -120,7 +120,7 @@ class DrawControllerTest {
     @Test
     void resultsChecksRateLimitBeforeServiceCall() throws Exception {
         mockMvc.perform(get("/api/contents/CONTENT-001/draw/results")
-                        .param("invitationCode", "INVITE-001"))
+                        .param("invitationCode", " invite-001 "))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -138,7 +138,7 @@ class DrawControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "invitationCode": "INVITE-001"
+                                  "invitationCode": " invite-001 "
                                 }
                                 """))
                 .andExpect(status().isOk())

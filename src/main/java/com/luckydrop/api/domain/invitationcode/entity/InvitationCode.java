@@ -2,6 +2,7 @@ package com.luckydrop.api.domain.invitationcode.entity;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.FieldValidationException;
 import com.luckydrop.api.domain.content.entity.Content;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -21,6 +22,7 @@ import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.OffsetDateTime;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 @Entity
 @Table(
@@ -34,6 +36,9 @@ import java.util.Locale;
 @NoArgsConstructor
 @SQLRestriction("deleted_at IS NULL")
 public class InvitationCode {
+
+    public static final String CODE_FORMAT = "앞뒤 공백 제거 후 영문, 숫자, 밑줄, 하이픈 1~100자. 영문은 대문자로 정규화한다.";
+    private static final Pattern CODE_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,100}");
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -92,16 +97,16 @@ public class InvitationCode {
         this.active = active;
     }
 
-    public static String normalizeMessageCode(String code) {
-        if (code == null || code.codePoints().anyMatch(cp ->
-                cp == 0 || (cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE))) {
-            throw new DrawEventException(ErrorCode.VALIDATION_FAILED);
+    public static String normalizeCode(String code) {
+        return normalizeCode(code, "invitationCode");
+    }
+
+    public static String normalizeCode(String code, String field) {
+        String stripped = code == null ? "" : code.strip();
+        if (!CODE_PATTERN.matcher(stripped).matches()) {
+            throw new FieldValidationException(field, CODE_FORMAT);
         }
-        String normalized = code.strip().toUpperCase(Locale.ROOT);
-        if (normalized.isEmpty() || normalized.codePointCount(0, normalized.length()) > 100) {
-            throw new DrawEventException(ErrorCode.VALIDATION_FAILED);
-        }
-        return normalized;
+        return stripped.toUpperCase(Locale.ROOT);
     }
 
     public void resetUse() {

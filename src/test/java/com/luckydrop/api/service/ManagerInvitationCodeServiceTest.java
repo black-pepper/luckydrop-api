@@ -11,13 +11,18 @@ import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeResponse;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import com.luckydrop.api.domain.user.entity.User;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -60,11 +65,10 @@ class ManagerInvitationCodeServiceTest {
                 createBatchItem("INVITE-002", "파트너 B", 1, null)
         ));
 
-        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(content));
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
         when(currentUserService.isContentOwner(content)).thenReturn(true);
-        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-001")).thenReturn(false);
-        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-002")).thenReturn(false);
-        when(invitationCodeRepository.saveAll(anyList())).thenAnswer(invocation -> {
+        when(contentRepository.findActiveTypeByCode("CONTENT-001")).thenReturn(Optional.of(ContentType.DRAW));
+        when(invitationCodeRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             List<InvitationCode> invitationCodes = invocation.getArgument(0);
             ReflectionTestUtils.setField(invitationCodes.get(0), "id", 100L);
@@ -93,10 +97,10 @@ class ManagerInvitationCodeServiceTest {
         InvitationCodeBatchCreateRequest request = new InvitationCodeBatchCreateRequest();
         ReflectionTestUtils.setField(request, "invitationCodes", List.of(
                 createBatchItem("INVITE-001", "파트너 A", 3, null),
-                createBatchItem("INVITE-001", "파트너 B", 1, null)
+                createBatchItem(" invite-001 ", "파트너 B", 1, null)
         ));
 
-        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(content));
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
         when(currentUserService.isContentOwner(content)).thenReturn(true);
 
         assertThatThrownBy(() -> managerInvitationCodeService.createInvitationCodes("CONTENT-001", request))
@@ -104,7 +108,7 @@ class ManagerInvitationCodeServiceTest {
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.DRAW_CODE_DUPLICATE);
 
-        verify(invitationCodeRepository, never()).saveAll(anyList());
+        verify(invitationCodeRepository, never()).saveAllAndFlush(anyList());
     }
 
     @Test
@@ -117,17 +121,37 @@ class ManagerInvitationCodeServiceTest {
                 createBatchItem("INVITE-002", "파트너 B", 1, null)
         ));
 
-        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(content));
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
         when(currentUserService.isContentOwner(content)).thenReturn(true);
-        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-001")).thenReturn(false);
-        when(invitationCodeRepository.existsIncludingDeleted(10L, "INVITE-002")).thenReturn(true);
+
+        when(invitationCodeRepository.saveAllAndFlush(anyList())).thenThrow(new DataIntegrityViolationException(
+                "Database error", new ConstraintViolationException("Unique violation",
+                new SQLException("Database error", "23505"), "invitation_codes_content_id_code_key")));
 
         assertThatThrownBy(() -> managerInvitationCodeService.createInvitationCodes("CONTENT-001", request))
                 .isInstanceOf(DrawEventException.class)
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.DRAW_CODE_DUPLICATE);
+    }
 
-        verify(invitationCodeRepository, never()).saveAll(anyList());
+    @ParameterizedTest
+    @CsvSource({
+            "23505,invitation_codes_pkey",
+            "23514,invitation_codes_content_id_code_key",
+            "23514,invitation_codes_code_canonical_check"
+    })
+    void preservesOtherIntegrityErrors(String sqlState, String constraint) {
+        Content content = createContent(10L, createUser(1L), false);
+        InvitationCodeBatchCreateRequest request = new InvitationCodeBatchCreateRequest();
+        ReflectionTestUtils.setField(request, "invitationCodes", List.of(createBatchItem("A", "Guest", 1, null)));
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
+        when(currentUserService.isContentOwner(content)).thenReturn(true);
+        var failure = new DataIntegrityViolationException("Database error",
+                new ConstraintViolationException("Constraint violation", new SQLException("Database error", sqlState), constraint));
+        when(invitationCodeRepository.saveAllAndFlush(anyList())).thenThrow(failure);
+
+        assertThatThrownBy(() -> managerInvitationCodeService.createInvitationCodes("CONTENT-001", request))
+                .isSameAs(failure);
     }
 
     @Test
@@ -140,7 +164,7 @@ class ManagerInvitationCodeServiceTest {
                 createBatchItem("INVITE-001", "파트너 A", 3, null)
         ));
 
-        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(otherContent));
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(otherContent));
         when(currentUserService.isContentOwner(otherContent)).thenReturn(false);
 
         assertThatThrownBy(() -> managerInvitationCodeService.createInvitationCodes("CONTENT-001", request))
@@ -158,7 +182,7 @@ class ManagerInvitationCodeServiceTest {
                 createBatchItem("INVITE-001", "파트너 A", 3, null)
         ));
 
-        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(deletedContent));
+        when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(deletedContent));
 
         assertThatThrownBy(() -> managerInvitationCodeService.createInvitationCodes("CONTENT-001", request))
                 .isInstanceOf(DrawEventException.class)
