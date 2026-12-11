@@ -54,7 +54,7 @@ public class ManagerInvitationCodeService {
         String code = InvitationCode.normalizeCode(request.getCode(), "code");
         InvitationCode invitation = buildInvitationCode(content, code, request.getName(),
                 request.getAllowedDrawCount(), request.getExpiresAt(), OffsetDateTime.now(clock));
-        insertInvitations(contentCode, List.of(invitation));
+        insertInvitations(List.of(invitation));
         return new InvitationCodeResponse(invitation);
     }
 
@@ -80,11 +80,11 @@ public class ManagerInvitationCodeService {
         List<InvitationCode> insertOrder = invitations.stream()
                 .sorted(Comparator.comparing(InvitationCode::getCode))
                 .toList();
-        insertInvitations(contentCode, insertOrder);
+        insertInvitations(insertOrder);
         return invitations.stream().map(InvitationCodeResponse::new).toList();
     }
 
-    private void insertInvitations(String contentCode, List<InvitationCode> invitations) {
+    private void insertInvitations(List<InvitationCode> invitations) {
         try {
             invitationCodeRepository.saveAllAndFlush(invitations);
         } catch (DataIntegrityViolationException e) {
@@ -96,10 +96,6 @@ public class ManagerInvitationCodeService {
                 }
             }
             throw e;
-        }
-        // An insert can wait on a competing transaction while the content is soft-deleted.
-        if (contentRepository.findActiveTypeByCode(contentCode).isEmpty()) {
-            throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
     }
 

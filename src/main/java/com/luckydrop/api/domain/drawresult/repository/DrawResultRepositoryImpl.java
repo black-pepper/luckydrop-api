@@ -34,8 +34,7 @@ public class DrawResultRepositoryImpl implements DrawResultRepositoryCustom {
             ManagerDrawResultSearchCondition condition,
             Pageable pageable
     ) {
-        BooleanExpression invitationFilter = condition.getInvitationCode() == null ? null
-                : invitationCode.code.eq(InvitationCode.normalizeCode(condition.getInvitationCode()));
+        BooleanExpression invitationFilter = invitationCodeEq(condition.getInvitationCode());
         List<DrawResult> content = queryFactory
                 .selectFrom(drawResult)
                 .join(drawResult.invitationCode, invitationCode).fetchJoin()
@@ -81,6 +80,10 @@ public class DrawResultRepositoryImpl implements DrawResultRepositoryCustom {
 
     private BooleanExpression deliveredEq(Boolean delivered) {
         return delivered != null ? drawResult.delivered.eq(delivered) : null;
+    }
+
+    private BooleanExpression invitationCodeEq(String code) {
+        return StringUtils.hasText(code) ? invitationCode.code.eq(InvitationCode.normalizeCode(code)) : null;
     }
 
     private BooleanExpression rewardNameContains(String rewardName) {

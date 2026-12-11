@@ -67,7 +67,6 @@ class ManagerInvitationCodeServiceTest {
 
         when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
         when(currentUserService.isContentOwner(content)).thenReturn(true);
-        when(contentRepository.findActiveTypeByCode("CONTENT-001")).thenReturn(Optional.of(ContentType.DRAW));
         when(invitationCodeRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             List<InvitationCode> invitationCodes = invocation.getArgument(0);
@@ -137,6 +136,7 @@ class ManagerInvitationCodeServiceTest {
     @ParameterizedTest
     @CsvSource({
             "23505,invitation_codes_pkey",
+            "23503,invitation_codes_content_id_fkey",
             "23514,invitation_codes_content_id_code_key",
             "23514,invitation_codes_code_canonical_check"
     })

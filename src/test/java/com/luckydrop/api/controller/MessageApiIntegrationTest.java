@@ -358,7 +358,6 @@ class MessageApiIntegrationTest {
                     "invitationCode");
             assertValidationField(participantPost(message + "/message/reset", Map.of("invitationCode", invalid, "messageId", 1)),
                     "invitationCode");
-            assertValidationField(manageDrawResults(draw, invalid), "invitationCode");
             assertValidationField(createInvitation(draw, invalid, 1, null), "code");
             assertValidationField(createInvitationBatch(message, "FIRST", invalid), "invitationCodes[1].code");
         }
@@ -762,6 +761,34 @@ class MessageApiIntegrationTest {
     }
 
     @Test
+    void managerDrawResultsIgnoreBlankInvitationFiltersAndMatchNormalizedCodesExactly() throws Exception {
+        String draw = event("DRAW", null, null);
+        invite(draw, "FILTER-ONE", 1, null);
+        invite(draw, "FILTER-ONE-EXTRA", 1, null);
+        ok(manageJson(post(MANAGE + "/" + draw + "/draw/rewards"), """
+                {"name":"Prize","weight":1,"stock":2,"active":true}
+                """));
+        for (String code : List.of("FILTER-ONE", "FILTER-ONE-EXTRA")) {
+            ok(participantPost(draw + "/draw/execute", Map.of("invitationCode", code)));
+        }
+
+        JsonNode unfiltered = data(ok(manageGet(draw + "/draw/results")));
+        assertThat(unfiltered.path("totalElements").asInt()).isEqualTo(2);
+        for (String blank : List.of("", "   ", " \t\n\u2003 ")) {
+            assertThat(data(ok(manageDrawResults(draw, blank)))).isEqualTo(unfiltered);
+        }
+
+        JsonNode matching = data(ok(manageDrawResults(draw, "  fIlTeR-oNe  ")));
+        assertThat(matching.path("totalElements").asInt()).isEqualTo(1);
+        assertThat(matching.path("content").get(0).path("invitationCode").asString()).isEqualTo("FILTER-ONE");
+        assertThat(data(ok(manageDrawResults(draw, "filter"))).path("totalElements").asInt()).isZero();
+
+        for (String invalid : List.of("x".repeat(101), "Straße", "ı", "A/B", "A B", "A\u0000", "\u00A0ABC\u00A0")) {
+            assertValidationField(manageDrawResults(draw, invalid), "invitationCode");
+        }
+    }
+
+    @Test
     void migratedDrawCodeKeepsResultUsageAndHistoryOnTheLiveInvitation() throws Exception {
         String draw = event("DRAW", null, null);
         String other = event("DRAW", null, null);
@@ -1059,35 +1086,6 @@ class MessageApiIntegrationTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
-    @Test
-    @EnabledIfEnvironmentVariable(named = "LUCKYDROP_MESSAGE_TEST_POSTGRES_URL", matches = ".+")
-    void invitationWaitingOnUniquenessRollsBackIfContentIsDeleted() throws Exception {
-        String content = event("DRAW", null, null);
-        String key = "SYNTHETIC-WAIT";
-        try (var worker = Executors.newSingleThreadExecutor()) {
-            var creation = new TransactionTemplate(transactionManager).execute(tx -> {
-                Long id = jdbc.queryForObject("""
-                        insert into invitation_codes (code, content_id, allowed_draw_count)
-                        select ?, id, 1 from contents where code = ?
-                        returning id
-                        """, Long.class, key, content);
-                var future = worker.submit(() -> createInvitation(content, key, 1, null));
-                try {
-                    awaitDatabaseLockWaiter("insert into invitation_codes%");
-                    ok(manageDelete(content));
-                    jdbc.update("delete from invitation_codes where id = ?", id);
-                } catch (Exception e) {
-                    throw new IllegalStateException(e);
-                }
-                return future;
-            });
-            assertError(creation.get(10, TimeUnit.SECONDS), 404, "CONTENT_NOT_FOUND");
-        }
-        assertThat(jdbc.queryForObject("""
-                select count(*) from invitation_codes ic join contents c on c.id = ic.content_id where c.code = ?
-                """, Integer.class, content)).isZero();
-    }
-
     private void assertDuplicateRace(Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
         List<MvcResult> creates = race(first, second);
         assertThat(creates).extracting(this::status).containsExactlyInAnyOrder(200, 409);
@@ -1266,7 +1264,7 @@ class MessageApiIntegrationTest {
                 try {
                     assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
                     if (POSTGRES_URL != null) {
-                        awaitDatabaseLockWaiter("%from contents%for%update%");
+                        awaitContentLockWaiter();
                     }
                     ok(first.call());
                 } catch (Exception e) {
@@ -1278,7 +1276,7 @@ class MessageApiIntegrationTest {
         }
     }
 
-    private void awaitDatabaseLockWaiter(String queryPattern) throws InterruptedException {
+    private void awaitContentLockWaiter() throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
             jdbc.execute("select pg_stat_clear_snapshot()");
@@ -1287,15 +1285,15 @@ class MessageApiIntegrationTest {
                         select from pg_stat_activity
                         where datname = current_database()
                           and wait_event_type = 'Lock'
-                          and lower(query) like ?
+                          and lower(query) like '%from contents%for%update%'
                     )
-                    """, Boolean.class, queryPattern);
+                    """, Boolean.class);
             if (Boolean.TRUE.equals(waiting)) {
                 return;
             }
             Thread.sleep(10);
         }
-        throw new AssertionError("Peer transaction did not wait on a lock for the expected query");
+        throw new AssertionError("Peer transaction did not wait on the content row");
     }
 
     private String createIdentity() {
