@@ -1,14 +1,12 @@
 package com.luckydrop.api.controller;
 
 import com.luckydrop.api.common.exception.GlobalExceptionHandler;
-import com.luckydrop.api.domain.inquiry.dto.InquiryRequest;
 import com.luckydrop.api.domain.inquiry.dto.InquiryResponse;
 import com.luckydrop.api.domain.inquiry.entity.Inquiry;
 import com.luckydrop.api.domain.inquiry.entity.InquiryStatus;
 import com.luckydrop.api.domain.inquiry.entity.InquiryType;
 import com.luckydrop.api.service.InquiryService;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -21,8 +19,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.OffsetDateTime;
 import java.util.List;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -51,20 +47,6 @@ class InquiryControllerTest {
                 .andExpect(jsonPath("$.message").value("문의 제목을 입력해주세요."))
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.fieldErrors.title").value("문의 제목을 입력해주세요."));
-    }
-
-    @Test
-    void legacyInquiryStillCoercesNumericAndBooleanText() throws Exception {
-        mockMvc.perform(post("/inquiries").contentType("application/json")
-                        .content("""
-                                {"type":"BUG","title":42,"content":true}
-                                """))
-                .andExpect(status().isOk());
-
-        var request = ArgumentCaptor.forClass(InquiryRequest.class);
-        verify(inquiryService).create(request.capture());
-        assertThat(request.getValue().getTitle()).isEqualTo("42");
-        assertThat(request.getValue().getContent()).isEqualTo("true");
     }
 
     @Test

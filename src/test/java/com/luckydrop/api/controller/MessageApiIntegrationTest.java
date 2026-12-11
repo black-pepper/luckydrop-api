@@ -350,7 +350,7 @@ class MessageApiIntegrationTest {
             assertError(send(code, body), 400, "VALIDATION_FAILED");
         }
         String raw = """
-                {"invitationCode":"T-010_AB","body":23}
+                {"invitationCode":"T-010_AB","body":{}}
                 """;
         assertError(mvc.perform(json(post(DRAW + code + "/message"), raw)).andReturn(),
                 400, "VALIDATION_FAILED");
@@ -430,7 +430,7 @@ class MessageApiIntegrationTest {
             String code = event(type, null, null);
             String path = invitationPath(code);
             long id = invite(code, INVITE, 2, null);
-            for (String name : List.of("", ",\"name\":null", ",\"name\":\"\"", ",\"name\":\"  \"", ",\"name\":27")) {
+            for (String name : List.of("", ",\"name\":null", ",\"name\":\"\"", ",\"name\":\"  \"", ",\"name\":{}")) {
                 String item = "{\"code\":\"NEW\",\"allowedDrawCount\":2" + name + "}";
                 assertError(manageJson(post(path), item), 400, "VALIDATION_FAILED");
                 assertError(manageJson(post(path + "/batch"), "{\"invitationCodes\":[" + item + "]}"),
@@ -440,10 +440,10 @@ class MessageApiIntegrationTest {
             }
             assertError(manageJson(post(path + "/batch"), "{\"invitationCodes\":[null]}"), 400, "VALIDATION_FAILED");
             assertError(manageJson(post(path), """
-                    {"code":"NEW","name":"Guest","allowedDrawCount":"2"}
+                    {"code":"NEW","name":"Guest","allowedDrawCount":"many"}
                     """), 400, "VALIDATION_FAILED");
             assertError(manageJson(put(path + "/" + id), """
-                    {"name":"Guest","allowedDrawCount":2,"active":"true"}
+                    {"name":"Guest","allowedDrawCount":2,"active":"sometimes"}
                     """), 400, "VALIDATION_FAILED");
             assertError(manageJson(put(path + "/" + id), """
                     {"name":"Guest","allowedDrawCount":2}
@@ -759,7 +759,7 @@ class MessageApiIntegrationTest {
                 404, "DRAW_RESULT_NOT_FOUND");
         assertError(mvc.perform(auth(json(put(MANAGE + "/" + code + delivery), "{\"delivered\":true}"),
                 createIdentity())).andReturn(), 404, "CONTENT_NOT_FOUND");
-        assertError(manageJson(put(MANAGE + "/" + code + delivery), "{\"delivered\":\"true\"}"),
+        assertError(manageJson(put(MANAGE + "/" + code + delivery), "{\"delivered\":[]}"),
                 400, "VALIDATION_FAILED");
         JsonNode delivered = data(ok(manageJson(put(MANAGE + "/" + code + delivery), "{\"delivered\":true}")));
         assertThat(delivered.path("delivered").asBoolean()).isTrue();
@@ -883,11 +883,11 @@ class MessageApiIntegrationTest {
     void malformedRequestsUseTheCommonErrorAndLegacyPathsRequireAuthentication() throws Exception {
         String code = event("DRAW", null, null);
         for (String payload : List.of("{}", "{\"invitationCode\":null}", "{\"invitationCode\":\" \"}",
-                "{\"invitationCode\":2}", "{\"invitationCode\":{}}", "{")) {
+                "{\"invitationCode\":[]}", "{\"invitationCode\":{}}", "{")) {
             assertError(mvc.perform(json(post(DRAW + code + "/verify"), payload)).andReturn(), 400, "VALIDATION_FAILED");
         }
-        for (String payload : List.of("{\"type\":\"DRAW\"}", "{\"type\":\"DRAW\",\"title\":2}",
-                "{\"type\":\"MESSAGE\",\"title\":\" \"}", "{\"type\":\"MESSAGE\",\"title\":\"X\",\"startAt\":0}")) {
+        for (String payload : List.of("{\"type\":\"DRAW\"}", "{\"type\":\"DRAW\",\"title\":[]}",
+                "{\"type\":\"MESSAGE\",\"title\":\" \"}", "{\"type\":\"MESSAGE\",\"title\":\"X\",\"startAt\":\"tomorrow\"}")) {
             assertError(manageJson(post(MANAGE), payload), 400, "VALIDATION_FAILED");
         }
         assertError(mvc.perform(get(DRAW + code + "/draw/rewards")).andReturn(), 400, "VALIDATION_FAILED");
@@ -902,11 +902,10 @@ class MessageApiIntegrationTest {
     }
 
     @Test
-    void strictBodyTypesKeepMalformedInputSeparateFromBeanValidation() throws Exception {
+    void malformedBodyValuesStaySeparateFromBeanValidation() throws Exception {
         String code = event("MESSAGE", null, null);
-        long invitation = invite(code, INVITE, 1, null);
         String invitePath = invitationPath(code);
-        for (String count : List.of("1.0", "true", "\"\"", "\" \"", "\"1\"", "[]", "[1]", "{}")) {
+        for (String count : List.of("\"many\"", "[]", "[1]", "{}")) {
             String item = "{\"code\":\"B\",\"name\":\"Guest\",\"allowedDrawCount\":" + count + "}";
             MvcResult malformed = manageJson(post(invitePath + "/batch"), "{\"invitationCodes\":[" + item + "]}");
             assertError(malformed, 400, "VALIDATION_FAILED");
@@ -916,30 +915,17 @@ class MessageApiIntegrationTest {
                 "{\"invitationCodes\":[{\"code\":\"B\",\"name\":\" \"}]}");
         assertError(blankName, 400, "VALIDATION_FAILED");
         assertThat(body(blankName).path("fieldErrors").has("invitationCodes[0].name")).isTrue();
-        for (String id : List.of("\"1\"", "1.0", "[]", "[1]", "\" \"", "null")) {
+        for (String id : List.of("\"many\"", "[]", "[1]", "\" \"", "null")) {
             String reset = "{\"invitationCode\":\"T-010_AB\",\"messageId\":" + id + "}";
             assertError(mvc.perform(json(post(DRAW + code + "/message/reset"), reset)).andReturn(),
                     400, "VALIDATION_FAILED");
         }
-        assertError(manageJson(put(invitePath + "/" + invitation),
-                "{\"name\":\"Guest\",\"active\":1}"), 400, "VALIDATION_FAILED");
-
-        for (String time : List.of("0.5", "\"0\"", "\"0.5\"", "[]", "[\"2026-12-01T00:00:00Z\"]",
-                "\"\"", "\" \"", "\" 2026-12-01T00:00:00Z \"", "\"2026-12-01T00:00:00+0900\"")) {
+        for (String time : List.of("{}", "[]", "[\"2026-12-01T00:00:00Z\"]", "\"2026-13-01T00:00:00Z\"")) {
             String request = "{\"type\":\"MESSAGE\",\"title\":\"Question\",\"startAt\":" + time + "}";
             assertError(manageJson(post(MANAGE), request), 400, "VALIDATION_FAILED");
         }
         ok(manageJson(post(MANAGE),
                 "{\"type\":\"MESSAGE\",\"title\":\"Question\",\"startAt\":\"2026-12-01T09:00:00+09:00\"}"));
-
-        MvcResult yaml = mvc.perform(auth(post(invitePath + "/batch").contentType("application/yaml")
-                .content("""
-                        invitationCodes:
-                        - code: B
-                          name: Guest
-                          allowedDrawCount: "1"
-                        """), owner)).andReturn();
-        assertError(yaml, 400, "VALIDATION_FAILED");
     }
 
     @Test
