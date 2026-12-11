@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -17,17 +18,13 @@ public interface ContentRepository extends JpaRepository<Content, Long> {
     @Query("SELECT c FROM Content c WHERE c.code = :code")
     Optional<Content> findByCodeForUpdate(@Param("code") String code);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT c FROM Content c WHERE c.code = :code AND c.type = :type")
-    Optional<Content> findByCodeAndTypeForUpdate(@Param("code") String code, @Param("type") ContentType type);
-
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT c FROM Content c WHERE c.id = :id")
-    Optional<Content> findByIdForUpdate(@Param("id") Long id);
-
     boolean existsByCode(String code);
 
     boolean existsByCodeAndType(String code, ContentType type);
+
+    @Transactional(readOnly = true)
+    @Query("SELECT c.type FROM Content c WHERE c.code = :code")
+    Optional<ContentType> findActiveTypeByCode(@Param("code") String code);
 
     @Query("SELECT c FROM Content c LEFT JOIN FETCH c.user WHERE c.code = :code")
     Optional<Content> findByCodeWithUser(@Param("code") String code);

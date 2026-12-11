@@ -7,20 +7,22 @@ import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
-import com.luckydrop.api.domain.drawresult.dto.DrawRequest;
 import com.luckydrop.api.domain.drawresult.dto.DrawResponse;
 import com.luckydrop.api.domain.drawresult.entity.DrawResult;
 import com.luckydrop.api.domain.drawresult.repository.DrawResultRepository;
 import com.luckydrop.api.domain.reward.entity.Reward;
 import com.luckydrop.api.domain.user.entity.User;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -33,7 +35,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 class DrawServiceTest {
 
     @Mock
@@ -51,12 +53,16 @@ class DrawServiceTest {
     @Mock
     private ContentRepository contentRepository;
 
-    @InjectMocks
     private DrawService drawService;
 
+    @BeforeEach
+    void setUp() {
+        var invitations = new ParticipantInvitationService(invitationCodeRepository, contentRepository, participationHistoryService);
+        drawService = new DrawService(invitationCodeRepository, contentRepository, drawResultRepository, drawAvailabilityService, invitations, Clock.systemUTC());
+    }
+
     @Test
-    void drawSucceedsWhenContentCodeAndInvitationCodeMatch() {
-        DrawRequest request = createDrawRequest("CONTENT-001", "INVITE-001");
+    void drawSucceedsWhenContentCodeAndInvitationCodeMatch(CapturedOutput output) {
         Content content = createContent("CONTENT-001");
         InvitationCode invitationCode = createInvitationCode("INVITE-001", content);
         Reward reward = createReward(content);
@@ -65,15 +71,17 @@ class DrawServiceTest {
                 .thenReturn(Optional.of(invitationCode));
         when(drawAvailabilityService.findAvailableRewards(invitationCode, true)).thenReturn(List.of(reward));
         when(drawResultRepository.findNextDrawNo(1L)).thenReturn(1);
-        doThrow(new RuntimeException("history failed"))
+        doThrow(new RuntimeException("history failed for INVITE-001"))
                 .when(participationHistoryService)
                 .recordCurrentUserAccessIfAuthenticated(any(Content.class), eq("INVITE-001"));
 
-        DrawResponse response = drawService.draw(request);
+        DrawResponse response = drawService.draw("CONTENT-001", "INVITE-001");
 
         assertThat(response.getRewardName()).isEqualTo("Coffee Coupon");
         assertThat(response.getDrawNo()).isEqualTo(1);
         assertThat(response.getRemainingCount()).isEqualTo(2);
+        assertThat(output.getAll()).contains("Failed to record participation history", "Draw completed");
+        assertThat(output.getAll()).doesNotContain("INVITE-001");
 
         ArgumentCaptor<DrawResult> captor = ArgumentCaptor.forClass(DrawResult.class);
         verify(drawResultRepository).save(captor.capture());
@@ -82,11 +90,10 @@ class DrawServiceTest {
 
     @Test
     void drawThrowsWhenInvitationCodeDoesNotBelongToContent() {
-        DrawRequest request = createDrawRequest("CONTENT-001", "INVITE-002");
         when(invitationCodeRepository.findByContentCodeAndCodeWithLock("CONTENT-001", "INVITE-002"))
                 .thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> drawService.draw(request))
+        assertThatThrownBy(() -> drawService.draw("CONTENT-001", "INVITE-002"))
                 .isInstanceOf(DrawEventException.class)
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.CODE_NOT_FOUND);
@@ -94,7 +101,6 @@ class DrawServiceTest {
 
     @Test
     void drawThrowsWhenContentNotStarted() {
-        DrawRequest request = createDrawRequest("CONTENT-001", "INVITE-001");
         Content content = createContent("CONTENT-001");
         ReflectionTestUtils.setField(content, "startAt", OffsetDateTime.now().plusDays(1));
         InvitationCode invitationCode = createInvitationCode("INVITE-001", content);
@@ -102,7 +108,7 @@ class DrawServiceTest {
         when(invitationCodeRepository.findByContentCodeAndCodeWithLock("CONTENT-001", "INVITE-001"))
                 .thenReturn(Optional.of(invitationCode));
 
-        assertThatThrownBy(() -> drawService.draw(request))
+        assertThatThrownBy(() -> drawService.draw("CONTENT-001", "INVITE-001"))
                 .isInstanceOf(DrawEventException.class)
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.CONTENT_NOT_STARTED);
@@ -110,7 +116,6 @@ class DrawServiceTest {
 
     @Test
     void drawThrowsWhenContentExpired() {
-        DrawRequest request = createDrawRequest("CONTENT-001", "INVITE-001");
         Content content = createContent("CONTENT-001");
         ReflectionTestUtils.setField(content, "endAt", OffsetDateTime.now().minusDays(1));
         InvitationCode invitationCode = createInvitationCode("INVITE-001", content);
@@ -118,17 +123,10 @@ class DrawServiceTest {
         when(invitationCodeRepository.findByContentCodeAndCodeWithLock("CONTENT-001", "INVITE-001"))
                 .thenReturn(Optional.of(invitationCode));
 
-        assertThatThrownBy(() -> drawService.draw(request))
+        assertThatThrownBy(() -> drawService.draw("CONTENT-001", "INVITE-001"))
                 .isInstanceOf(DrawEventException.class)
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.CONTENT_EXPIRED);
-    }
-
-    private DrawRequest createDrawRequest(String contentCode, String invitationCode) {
-        DrawRequest request = new DrawRequest();
-        ReflectionTestUtils.setField(request, "contentCode", contentCode);
-        ReflectionTestUtils.setField(request, "invitationCode", invitationCode);
-        return request;
     }
 
     private Content createContent(String code) {

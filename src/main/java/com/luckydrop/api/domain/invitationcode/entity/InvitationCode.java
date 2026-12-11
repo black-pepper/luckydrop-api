@@ -77,7 +77,7 @@ public class InvitationCode {
 
     public InvitationCode(String code, String name, Content content, int allowedDrawCount, OffsetDateTime expiresAt) {
         this.code = code;
-        this.name = content.isMessageBox() && name == null ? "" : name;
+        this.name = name;
         this.content = content;
         this.allowedDrawCount = allowedDrawCount;
         this.expiresAt = expiresAt;
@@ -104,12 +104,6 @@ public class InvitationCode {
         return normalized;
     }
 
-    public void updateMessageInvitation(String name, boolean active) {
-        this.allowedDrawCount = 1;
-        this.name = name == null ? "" : name;
-        this.active = active;
-    }
-
     public void resetUse() {
         usedDrawCount = 0;
         lastUsedAt = null;
@@ -123,8 +117,13 @@ public class InvitationCode {
         return deletedAt != null;
     }
 
-    public boolean isExpired() {
-        return expiresAt != null && OffsetDateTime.now().isAfter(expiresAt);
+    public void requireUsableAt(OffsetDateTime now) {
+        if (!active) {
+            throw new DrawEventException(ErrorCode.CODE_INACTIVE);
+        }
+        if (expiresAt != null && (now.isAfter(expiresAt) || (content.isMessage() && now.isEqual(expiresAt)))) {
+            throw new DrawEventException(ErrorCode.CODE_EXPIRED);
+        }
     }
 
     public int getRemainingCount() {

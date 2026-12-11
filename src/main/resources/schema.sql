@@ -22,7 +22,7 @@ create table public.contents (
   constraint contents_pkey primary key (id),
   constraint contents_code_key unique (code),
   constraint contents_user_id_fkey foreign key (user_id) references public.users (id),
-  constraint contents_type_check check (type in ('DRAW', 'QUIZ', 'MESSAGEBOX'))
+  constraint contents_type_check check (type in ('DRAW', 'QUIZ', 'MESSAGE'))
 );
 
 create table public.invitation_codes (

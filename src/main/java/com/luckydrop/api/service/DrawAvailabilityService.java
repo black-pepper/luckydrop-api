@@ -10,6 +10,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
 
@@ -20,15 +22,18 @@ public class DrawAvailabilityService {
     private final RewardRepository rewardRepository;
     private final DrawResultRepository drawResultRepository;
 
+    private final Clock clock;
+
     @Transactional(readOnly = true)
     public DrawStatus getDrawStatus(InvitationCode invitationCode) {
         Content content = invitationCode.getContent();
         content.requireRewardType();
 
-        if (content.isNotStartedYet()) {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        if (content.isNotStartedAt(now)) {
             return DrawStatus.CONTENT_NOT_STARTED;
         }
-        if (content.isAlreadyEnded()) {
+        if (content.hasEndedAt(now)) {
             return DrawStatus.CONTENT_EXPIRED;
         }
         if (invitationCode.hasNoRemaining()) {

@@ -10,13 +10,14 @@ import com.luckydrop.api.domain.invitationcode.dto.DrawStatus;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import com.luckydrop.api.domain.user.entity.User;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 
@@ -42,8 +43,13 @@ class CodeServiceTest {
     @Mock
     private ContentRepository contentRepository;
 
-    @InjectMocks
     private CodeService codeService;
+
+    @BeforeEach
+    void setUp() {
+        var invitations = new ParticipantInvitationService(invitationCodeRepository, contentRepository, participationHistoryService);
+        codeService = new CodeService(invitations, drawAvailabilityService, Clock.systemUTC());
+    }
 
     @Test
     void verifyCodeReturnsDrawableStatus() {

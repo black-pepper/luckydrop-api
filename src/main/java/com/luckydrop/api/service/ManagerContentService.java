@@ -31,11 +31,10 @@ public class ManagerContentService {
     public ManagerContentResponse create(ManagerContentCreateRequest request) {
         ContentType type = request.getType();
         User user = currentUserService.getCurrentUserEntity();
-        if (type == ContentType.MESSAGEBOX) {
-            validateMessageContent(request.getTitle(), request.getDescription(), request.getStartAt(), request.getEndAt());
-        } else {
-            validatePeriod(request.getStartAt(), request.getEndAt());
+        if (type != ContentType.DRAW && type != ContentType.MESSAGE) {
+            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
+        validatePeriod(request.getStartAt(), request.getEndAt());
 
         Content content = new Content(
                 generateUniqueCode(),
@@ -68,22 +67,8 @@ public class ManagerContentService {
     @Transactional
     public ManagerContentResponse update(String contentCode, ManagerContentUpdateRequest request) {
         Content content = getOwnedUpdatableContent(contentCode);
-        ContentType type = request.getType();
-        if (content.isMessageBox() && type == ContentType.MESSAGEBOX) {
-            validateMessageContent(request.getTitle(), request.getDescription(), request.getStartAt(), request.getEndAt());
-            content.update(type, content.getUser(), request.getTitle(), request.getDescription(),
-                    request.getStartAt(), request.getEndAt());
-            return new ManagerContentResponse(content);
-        }
-        content.requireRewardType();
-        if (type == ContentType.MESSAGEBOX) {
-            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
-        }
-        User user = currentUserService.getCurrentUserEntity();
         validatePeriod(request.getStartAt(), request.getEndAt());
-
-        content.update(type, user, request.getTitle(), request.getDescription(),
-                request.getStartAt(), request.getEndAt());
+        content.update(request.getTitle(), request.getDescription(), request.getStartAt(), request.getEndAt());
 
         return new ManagerContentResponse(content);
     }
@@ -99,7 +84,7 @@ public class ManagerContentService {
         Content content = contentRepository.findByCodeWithUser(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
 
-        if (content.isDeleted() || !isOwnedByCurrentUser(content)) {
+        if (content.isDeleted() || !currentUserService.isContentOwner(content)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
         return content;
@@ -109,7 +94,7 @@ public class ManagerContentService {
         Content content = contentRepository.findByCodeForUpdate(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
 
-        if (!isOwnedByCurrentUser(content)) {
+        if (!currentUserService.isContentOwner(content)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
         if (content.isDeleted()) {
@@ -118,32 +103,10 @@ public class ManagerContentService {
         return content;
     }
 
-    private boolean isOwnedByCurrentUser(Content content) {
-        if (content.isMessageBox()) {
-            return currentUserService.findCurrentUserEntity()
-                    .filter(user -> content.getUser() != null && content.getUser().getId().equals(user.getId()))
-                    .isPresent();
-        }
-        User currentUser = currentUserService.getCurrentUserEntity();
-        return content.getUser() != null && content.getUser().getId().equals(currentUser.getId());
-    }
-
-    private void validateMessageContent(String title, String description, OffsetDateTime startAt, OffsetDateTime endAt) {
-        if (title == null || title.isBlank()) {
-            throw new DrawEventException(ErrorCode.VALIDATION_FAILED, "title", "콘텐츠 제목을 입력해주세요.");
-        }
-        if (description == null || description.isBlank()) {
-            throw new DrawEventException(ErrorCode.VALIDATION_FAILED, "description", "참여 질문을 입력해주세요.");
-        }
+    private void validatePeriod(OffsetDateTime startAt, OffsetDateTime endAt) {
         if (startAt != null && endAt != null && !startAt.isBefore(endAt)) {
             throw new DrawEventException(ErrorCode.CONTENT_PERIOD_INVALID,
                     "endAt", ErrorCode.CONTENT_PERIOD_INVALID.getMessage());
-        }
-    }
-
-    private void validatePeriod(OffsetDateTime startAt, OffsetDateTime endAt) {
-        if (startAt != null && endAt != null && startAt.isAfter(endAt)) {
-            throw new DrawEventException(ErrorCode.CONTENT_PERIOD_INVALID);
         }
     }
 

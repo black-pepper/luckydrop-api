@@ -81,10 +81,8 @@ public class Content {
         this.endAt = endAt;
     }
 
-    public void update(ContentType type, User user, String title, String description,
+    public void update(String title, String description,
                        OffsetDateTime startAt, OffsetDateTime endAt) {
-        this.type = type;
-        this.user = user;
         this.title = title;
         this.description = description;
         this.startAt = startAt;
@@ -95,12 +93,16 @@ public class Content {
         this.deletedAt = OffsetDateTime.now();
     }
 
-    public boolean isMessageBox() {
-        return type == ContentType.MESSAGEBOX;
+    public boolean isMessage() {
+        return type == ContentType.MESSAGE;
     }
 
     public void requireRewardType() {
-        if (isMessageBox()) {
+        requireType(ContentType.DRAW);
+    }
+
+    public void requireType(ContentType expected) {
+        if (type != expected) {
             throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
     }
@@ -109,15 +111,15 @@ public class Content {
         return deletedAt != null;
     }
 
-    public boolean isNotStartedYet() {
-        return startAt != null && OffsetDateTime.now().isBefore(startAt);
+    public boolean isOwnedBy(Long userId) {
+        return user != null && user.getId().equals(userId);
     }
 
-    public boolean isAlreadyEnded() {
-        return endAt != null && OffsetDateTime.now().isAfter(endAt);
+    public boolean isNotStartedAt(OffsetDateTime now) {
+        return startAt != null && now.isBefore(startAt);
     }
 
-    public boolean isAvailableNow() {
-        return !isNotStartedYet() && !isAlreadyEnded();
+    public boolean hasEndedAt(OffsetDateTime now) {
+        return endAt != null && !now.isBefore(endAt);
     }
 }

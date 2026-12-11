@@ -14,14 +14,7 @@ import java.util.Optional;
 
 public interface RewardRepository extends JpaRepository<Reward, Long> {
 
-    @Query("""
-        SELECT r
-        FROM Reward r
-        JOIN FETCH r.content c
-        LEFT JOIN FETCH c.user
-        WHERE r.id = :rewardId
-        """)
-    Optional<Reward> findByIdWithContentAndUser(@Param("rewardId") Long rewardId);
+    Optional<Reward> findByContentIdAndId(Long contentId, Long id);
 
     @Query("""
         SELECT r

@@ -3,6 +3,7 @@ package com.luckydrop.api.service;
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.message.dto.ManagerMessageResponse;
 import com.luckydrop.api.domain.message.dto.MessageSummaryResponse;
@@ -87,15 +88,10 @@ public class ManagerMessageService {
     }
 
     private Content getOwnedMessageContent(Optional<Content> candidate) {
-        Long userId = currentUserService.findCurrentUserEntity()
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND))
-                .getId();
         Content content = candidate
-                .filter(event -> event.getUser() != null && event.getUser().getId().equals(userId))
+                .filter(currentUserService::isContentOwner)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
-        if (!content.isMessageBox()) {
-            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
-        }
+        content.requireType(ContentType.MESSAGE);
         return content;
     }
 

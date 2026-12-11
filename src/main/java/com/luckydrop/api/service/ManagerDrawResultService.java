@@ -9,12 +9,13 @@ import com.luckydrop.api.domain.drawresult.dto.ManagerDrawResultResponse;
 import com.luckydrop.api.domain.drawresult.dto.DrawResultDeliveryUpdateRequest;
 import com.luckydrop.api.domain.drawresult.entity.DrawResult;
 import com.luckydrop.api.domain.drawresult.repository.DrawResultRepository;
-import com.luckydrop.api.domain.user.entity.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -30,43 +31,28 @@ public class ManagerDrawResultService {
             ManagerDrawResultSearchCondition condition,
             Pageable pageable
     ) {
-        getOwnedActiveContent(contentCode);
+        requireOwnedActiveContent(contentRepository.findByCodeWithUser(contentCode));
 
         return drawResultRepository.searchManagerDrawResults(contentCode, condition, pageable)
                 .map(ManagerDrawResultResponse::new);
     }
 
     @Transactional
-    public ManagerDrawResultResponse updateDeliveryStatus(Long drawResultId, DrawResultDeliveryUpdateRequest request) {
-        DrawResult drawResult = getOwnedDrawResult(drawResultId);
+    public ManagerDrawResultResponse updateDeliveryStatus(String contentCode, Long drawResultId, DrawResultDeliveryUpdateRequest request) {
+        Content content = requireOwnedActiveContent(contentRepository.findByCodeForUpdate(contentCode));
+        DrawResult drawResult = drawResultRepository.findByContentIdAndId(content.getId(), drawResultId)
+                .orElseThrow(() -> new DrawEventException(ErrorCode.DRAW_RESULT_NOT_FOUND));
         drawResult.updateDelivered(request.getDelivered());
         return new ManagerDrawResultResponse(drawResult);
     }
 
-    private DrawResult getOwnedDrawResult(Long drawResultId) {
-        DrawResult drawResult = drawResultRepository.findById(drawResultId)
-                .orElseThrow(() -> new DrawEventException(ErrorCode.DRAW_RESULT_NOT_FOUND));
+    private Content requireOwnedActiveContent(Optional<Content> candidate) {
+        Content content = candidate.orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
 
-        if (!isOwnedByCurrentUser(drawResult.getContent())) {
-            throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
-        }
-        drawResult.getContent().requireRewardType();
-        return drawResult;
-    }
-
-    private Content getOwnedActiveContent(String contentCode) {
-        Content content = contentRepository.findByCodeWithUser(contentCode)
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
-
-        if (content.isDeleted() || !isOwnedByCurrentUser(content)) {
+        if (content.isDeleted() || !currentUserService.isContentOwner(content)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
         content.requireRewardType();
         return content;
-    }
-
-    private boolean isOwnedByCurrentUser(Content content) {
-        User currentUser = currentUserService.getCurrentUserEntity();
-        return content.getUser() != null && content.getUser().getId().equals(currentUser.getId());
     }
 }

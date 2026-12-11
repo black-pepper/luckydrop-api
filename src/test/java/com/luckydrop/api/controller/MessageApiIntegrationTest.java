@@ -46,7 +46,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @SpringBootTest(properties = {
         "SUPABASE_ISSUER_URI=http://127.0.0.1:1/auth/v1",
-        "SUPABASE_SERVICE_ROLE_KEY=test-only"
+        "SUPABASE_SERVICE_ROLE_KEY=test-only",
+        "app.security.draw-rate-limit.ip-per-minute=1000"
 })
 @ActiveProfiles({"develop", "test"})
 @AutoConfigureMockMvc
@@ -56,8 +57,7 @@ class MessageApiIntegrationTest {
     private static final Instant END = START.plusSeconds(60);
     private static final String INVITE = "T-010_AB";
     private static final String MANAGE = "/api/manage/contents";
-    private static final String DRAW = "/api/draw/contents/";
-    private static final String INVITATIONS = "/api/manage/invitation-codes";
+    private static final String DRAW = "/api/contents/";
     private static final String POSTGRES_URL = System.getenv("LUCKYDROP_MESSAGE_TEST_POSTGRES_URL");
 
     @DynamicPropertySource
@@ -101,10 +101,12 @@ class MessageApiIntegrationTest {
 
     private final AtomicReference<Instant> time = new AtomicReference<>();
     private String owner;
+    private String participantIp;
 
     @BeforeEach
     void setup() {
         time.set(START);
+        participantIp = "127.0.0.1";
         when(clock.instant()).thenAnswer(call -> time.get());
         when(clock.getZone()).thenReturn(ZoneOffset.UTC);
         owner = createIdentity();
@@ -112,46 +114,44 @@ class MessageApiIntegrationTest {
 
     @Test
     void periodIsOptionalWithInclusiveStartAndExclusiveEnd() throws Exception {
-        String bounded = event("MESSAGEBOX", START, END);
+        String bounded = event("MESSAGE", START, END);
         long invitation = invite(bounded, INVITE, 1, null);
         time.set(START.minusNanos(1));
         assertThat(detail(bounded).path("submissionStatus").asString()).isEqualTo("SCHEDULED");
-        assertThat(data(ok(manageGet(bounded + "/messages/summary"))).path("drawState").asString())
+        assertThat(data(ok(manageGet(bounded + "/message/summary"))).path("drawState").asString())
                 .isEqualTo("NOT_STARTED");
         assertError(send(bounded, "entry"), 400, "CONTENT_NOT_STARTED");
-        assertError(managePost(bounded + "/messages/draw"), 400, "CONTENT_NOT_STARTED");
-        assertThat(data(ok(access(bounded, INVITE))).path("submitted").asBoolean()).isFalse();
+        assertError(managePost(bounded + "/message/draw"), 400, "CONTENT_NOT_STARTED");
+        assertThat(accessDetail(ok(access(bounded, INVITE))).path("submitted").asBoolean()).isFalse();
         assertThat(used(invitation)).isZero();
 
         time.set(START);
         assertThat(detail(bounded).path("submissionStatus").asString()).isEqualTo("OPEN");
         long messageId = data(ok(send(bounded, "entry"))).path("messageId").asLong();
         time.set(END.minusNanos(1));
-        assertThat(data(ok(access(bounded, INVITE))).path("canRewrite").asBoolean()).isTrue();
+        assertThat(accessDetail(ok(access(bounded, INVITE))).path("canRewrite").asBoolean()).isTrue();
         time.set(END);
         assertThat(detail(bounded).path("submissionStatus").asString()).isEqualTo("CLOSED");
-        assertThat(data(ok(access(bounded, INVITE))).path("canRewrite").asBoolean()).isFalse();
+        assertThat(accessDetail(ok(access(bounded, INVITE))).path("canRewrite").asBoolean()).isFalse();
         assertError(reset(bounded, messageId), 400, "CONTENT_EXPIRED");
-        assertThat(data(ok(managePost(bounded + "/messages/draw"))).path("messageId").asLong())
+        assertThat(data(ok(managePost(bounded + "/message/draw"))).path("messageId").asLong())
                 .isEqualTo(messageId);
 
-        assertThat(detail(event("MESSAGEBOX", null, END)).path("submissionStatus").asString())
+        assertThat(detail(event("MESSAGE", null, END)).path("submissionStatus").asString())
                 .isEqualTo("CLOSED");
-        assertThat(detail(event("MESSAGEBOX", START, null)).path("submissionStatus").asString())
+        assertThat(detail(event("MESSAGE", START, null)).path("submissionStatus").asString())
                 .isEqualTo("OPEN");
-        assertThat(detail(event("MESSAGEBOX", null, null)).path("submissionStatus").asString())
+        assertThat(detail(event("MESSAGE", null, null)).path("submissionStatus").asString())
                 .isEqualTo("OPEN");
-        MvcResult invalidPeriod = createContent("MESSAGEBOX", START, START, "Question");
+        MvcResult invalidPeriod = createContent("MESSAGE", START, START, "Question");
         assertError(invalidPeriod, 400, "CONTENT_PERIOD_INVALID");
         assertThat(body(invalidPeriod).path("fieldErrors").has("endAt")).isTrue();
-        MvcResult invalidQuestion = createContent("MESSAGEBOX", null, null, " ");
-        assertError(invalidQuestion, 400, "VALIDATION_FAILED");
-        assertThat(body(invalidQuestion).path("fieldErrors").has("description")).isTrue();
+        ok(createContent("MESSAGE", null, null, null));
     }
 
     @Test
     void ownerSeesOnlyLiveMessagesAndParticipantCanResetWithTheCurrentId() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitationId = invite(code, " t-010_ab ", 1, null);
         JsonNode created = data(ok(send(code, "내 메시지 🧧")));
         long firstId = created.path("messageId").asLong();
@@ -161,36 +161,40 @@ class MessageApiIntegrationTest {
         assertThat(used(invitationId)).isEqualTo(1);
         assertThat(lastUsedAt(invitationId)).isNotNull();
 
-        String messagePath = code + "/messages/" + firstId;
+        String messagePath = code + "/message/" + firstId;
         assertError(mvc.perform(get(MANAGE + "/" + messagePath)).andReturn(), 401, "UNAUTHORIZED");
         String visitor = createIdentity();
         assertError(mvc.perform(auth(get(MANAGE + "/" + messagePath), visitor)).andReturn(),
                 404, "CONTENT_NOT_FOUND");
         assertThat(status(mvc.perform(auth(get(MANAGE + "/" + code), visitor)).andReturn())).isEqualTo(404);
         assertThat(data(ok(mvc.perform(auth(get(MANAGE), visitor)).andReturn())).isEmpty()).isTrue();
-        assertThat(status(mvc.perform(auth(get(INVITATIONS).param("contentCode", code), visitor)).andReturn()))
+        assertThat(status(mvc.perform(auth(get(invitationPath(code)), visitor)).andReturn()))
                 .isEqualTo(403);
-        assertThat(status(mvc.perform(auth(get(INVITATIONS + "/" + invitationId), visitor)).andReturn()))
+        assertThat(status(mvc.perform(auth(get(invitationPath(code) + "/" + invitationId), visitor)).andReturn()))
                 .isEqualTo(403);
-        String otherEvent = event("MESSAGEBOX", null, null);
-        assertError(manageGet(otherEvent + "/messages/" + firstId), 404, "MESSAGE_NOT_FOUND");
+        String otherEvent = event("MESSAGE", null, null);
+        assertError(manageGet(otherEvent + "/message/" + firstId), 404, "MESSAGE_NOT_FOUND");
         assertError(access(otherEvent, INVITE), 404, "CODE_NOT_FOUND");
         JsonNode managerMessage = data(ok(manageGet(messagePath)));
         assertThat(managerMessage.path("body").asString()).isEqualTo("내 메시지 🧧");
         assertThat(managerMessage.size()).isEqualTo(4);
         assertThat(managerMessage.path("drawn").asBoolean()).isFalse();
         assertThat(managerMessage.path("drawnAt").isNull()).isTrue();
-        assertThat(data(ok(manageGet(code + "/messages"))).size()).isEqualTo(1);
-        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("unopenedCount").asLong()).isEqualTo(1);
+        assertThat(data(ok(manageGet(code + "/message"))).size()).isEqualTo(1);
+        assertThat(data(ok(manageGet(code + "/message/summary"))).path("unopenedCount").asLong()).isEqualTo(1);
 
+        Object updatedAt = jdbc.queryForObject("select updated_at from messages where id = ?", Object.class, firstId);
+        time.set(START.plusSeconds(1));
         ok(manageDelete(messagePath));
+        assertThat(jdbc.queryForObject("select updated_at from messages where id = ?", Object.class, firstId))
+                .isEqualTo(updatedAt);
         assertError(manageGet(messagePath), 404, "MESSAGE_NOT_FOUND");
-        assertThat(data(ok(manageGet(code + "/messages"))).isEmpty()).isTrue();
-        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("receivedCount").asLong()).isZero();
-        assertError(managePost(code + "/messages/draw"), 409, "NO_UNDRAWN_MESSAGE");
-        assertThat(data(ok(access(code, "t-010_ab")))).isEqualTo(created);
+        assertThat(data(ok(manageGet(code + "/message"))).isEmpty()).isTrue();
+        assertThat(data(ok(manageGet(code + "/message/summary"))).path("receivedCount").asLong()).isZero();
+        assertError(managePost(code + "/message/draw"), 409, "NO_UNDRAWN_MESSAGE");
+        assertThat(accessDetail(ok(access(code, "t-010_ab")))).isEqualTo(created);
         assertThat(used(invitationId)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, firstId)).isNull();
+        assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, firstId)).isEqualTo("내 메시지 🧧");
 
         assertThat(data(ok(reset(code, firstId))).path("submitted").asBoolean()).isFalse();
         assertThat(used(invitationId)).isZero();
@@ -200,24 +204,24 @@ class MessageApiIntegrationTest {
         assertThat(secondId).isNotEqualTo(firstId);
         assertError(reset(code, firstId), 404, "MESSAGE_NOT_FOUND");
 
-        JsonNode drawn = data(ok(managePost(code + "/messages/draw")));
+        JsonNode drawn = data(ok(managePost(code + "/message/draw")));
         assertThat(drawn.path("messageId").asLong()).isEqualTo(secondId);
         assertThat(drawn.path("drawn").asBoolean()).isTrue();
         assertThat(drawn.path("body").asString()).isEqualTo("fresh text");
-        assertThat(data(ok(manageGet(code + "/messages/" + secondId)))).isEqualTo(drawn);
-        assertThat(data(ok(access(code, INVITE))).path("canRewrite").asBoolean()).isFalse();
+        assertThat(data(ok(manageGet(code + "/message/" + secondId)))).isEqualTo(drawn);
+        assertThat(accessDetail(ok(access(code, INVITE))).path("canRewrite").asBoolean()).isFalse();
         assertError(reset(code, secondId), 409, "MESSAGE_ALREADY_DRAWN");
-        assertError(manageDelete(code + "/messages/" + secondId), 409, "MESSAGE_ALREADY_DRAWN");
+        assertError(manageDelete(code + "/message/" + secondId), 409, "MESSAGE_ALREADY_DRAWN");
     }
 
     @Test
     void canonicalManagerPathsRequireOwnershipAndRemainUncached() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         invite(code, INVITE, 1, null);
         long messageId = data(ok(send(code, "private body"))).path("messageId").asLong();
         String visitor = createIdentity();
-        String summary = code + "/messages/summary";
-        String draw = code + "/messages/draw";
+        String summary = code + "/message/summary";
+        String draw = code + "/message/draw";
         assertError(mvc.perform(get(MANAGE + "/" + summary)).andReturn(), 401, "UNAUTHORIZED");
         assertError(mvc.perform(auth(get(MANAGE + "/" + summary), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
         assertError(mvc.perform(post(MANAGE + "/" + draw)).andReturn(), 401, "UNAUTHORIZED");
@@ -225,7 +229,7 @@ class MessageApiIntegrationTest {
         MvcResult result = ok(manageGet(summary));
         assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
         assertThat(data(result).path("receivedCount").asLong()).isEqualTo(1);
-        assertThat(data(ok(manageGet(code + "/messages/" + messageId))).path("messageId").asLong()).isEqualTo(messageId);
+        assertThat(data(ok(manageGet(code + "/message/" + messageId))).path("messageId").asLong()).isEqualTo(messageId);
         MvcResult drawn = ok(managePost(draw));
         assertThat(drawn.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
         assertThat(data(drawn).path("messageId").asLong()).isEqualTo(messageId);
@@ -234,254 +238,307 @@ class MessageApiIntegrationTest {
 
     @Test
     void oldMessagePathsAreNotControllerMappings() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         for (String path : List.of("/message-summary", "/message-draws")) {
             MvcResult result = path.endsWith("summary") ? manageGet(code + path) : managePost(code + path);
-            assertThat(result.getHandler()).isNotInstanceOf(org.springframework.web.method.HandlerMethod.class);
+            assertThat(result.getHandler() instanceof org.springframework.web.method.HandlerMethod).isFalse();
         }
         for (String path : List.of("/message-access", "/my-message", "/my-message/reset")) {
             MvcResult result = participantPost(code + path, Map.of("invitationCode", INVITE));
-            assertThat(result.getHandler()).isNotInstanceOf(org.springframework.web.method.HandlerMethod.class);
+            assertThat(result.getHandler() instanceof org.springframework.web.method.HandlerMethod).isFalse();
         }
     }
 
     @Test
     void participantPathsShareNormalizedInvitationAndCachePolicy() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         invite(code, INVITE, 1, null);
         MvcResult verify = ok(access(code, " t-010_ab "));
         assertThat(verify.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        MvcResult submitted = ok(participantPost(code + "/messages", Map.of("invitationCode", " t-010_ab ", "body", "private")));
+        MvcResult submitted = ok(participantPost(code + "/message", Map.of("invitationCode", " t-010_ab ", "body", "private")));
         assertThat(submitted.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
         long id = data(submitted).path("messageId").asLong();
-        MvcResult reset = ok(participantPost(code + "/messages/reset", Map.of("invitationCode", "t-010_ab", "messageId", id)));
+        MvcResult reset = ok(participantPost(code + "/message/reset", Map.of("invitationCode", "t-010_ab", "messageId", id)));
         assertThat(reset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
-        assertThat(data(ok(access(code, INVITE))).path("submitted").asBoolean()).isFalse();
+        assertThat(accessDetail(ok(access(code, INVITE))).path("submitted").asBoolean()).isFalse();
     }
 
     @Test
     void participantPathsAndCodeVariantsShareRateLimit() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         invite(code, INVITE, 1, null);
         for (int i = 0; i < 8; i++) ok(access(code, i % 2 == 0 ? INVITE : " t-010_ab "));
-        assertError(participantPost(code + "/messages/reset", Map.of("invitationCode", "t-010_ab", "messageId", 999999L)),
+        assertError(participantPost(code + "/message/reset", Map.of("invitationCode", "t-010_ab", "messageId", 999999L)),
                 404, "MESSAGE_NOT_FOUND");
-        ok(participantPost(code + "/messages", Map.of("invitationCode", " T-010_ab ", "body", "entry")));
+        ok(participantPost(code + "/message", Map.of("invitationCode", " T-010_ab ", "body", "entry")));
         MvcResult limited = access(code, INVITE);
         assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
         assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
     }
 
     @Test
+    void verifyDistinguishesMissingContentFromMissingInvitationForBothTypes() throws Exception {
+        for (String type : List.of("DRAW", "MESSAGE")) {
+            String code = event(type, null, null);
+            assertError(access(code + "-MISSING", INVITE), 404, "CONTENT_NOT_FOUND");
+            assertError(access(code, INVITE), 404, "CODE_NOT_FOUND");
+            long invitation = invite(code, INVITE, 1, null);
+            ok(access(code, INVITE));
+            ok(manageDelete(code + "/invitation-codes/" + invitation));
+            assertError(access(code, INVITE), 404, "CODE_NOT_FOUND");
+            invite(code, "AVAILABLE", 1, null);
+            ok(manageDelete(code));
+            assertError(access(code, "AVAILABLE"), 404, "CONTENT_NOT_FOUND");
+            assertError(access(code, INVITE), 404, "CONTENT_NOT_FOUND");
+        }
+    }
+
+    @Test
+    void verifyChargesRepeatedMissingAndDeletedContentRequests() throws Exception {
+        assertVerifyRateLimitedAfterTenFailures("MISSING-CONTENT-RATE", INVITE, INVITE, "CONTENT_NOT_FOUND");
+        String deleted = event("MESSAGE", null, null);
+        invite(deleted, INVITE, 1, null);
+        ok(manageDelete(deleted));
+        assertVerifyRateLimitedAfterTenFailures(deleted, INVITE, INVITE, "CONTENT_NOT_FOUND");
+    }
+
+    @Test
+    void verifyChargesUnsupportedContentUsingTheUnmodifiedCode() throws Exception {
+        String content = event("DRAW", null, null);
+        invite(content, INVITE, 1, null);
+        jdbc.update("update contents set type = 'QUIZ' where code = ?", content);
+        for (int i = 0; i < 10; i++) {
+            assertError(access(content, INVITE), 400, "CONTENT_TYPE_INVALID");
+        }
+        MvcResult limited = access(content, INVITE);
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+        assertError(access(content, " t-010_ab "), 404, "CODE_NOT_FOUND");
+    }
+
+    @Test
+    void verifyChargesMissingInvitationsUsingTheContentTypeCodeRules() throws Exception {
+        String draw = event("DRAW", null, null);
+        assertVerifyRateLimitedAfterTenFailures(draw, INVITE, INVITE, "CODE_NOT_FOUND");
+
+        String message = event("MESSAGE", null, null);
+        assertVerifyRateLimitedAfterTenFailures(message, INVITE, " t-010_ab ", "CODE_NOT_FOUND");
+    }
+
+    private void assertVerifyRateLimitedAfterTenFailures(String content, String code, String codeVariant,
+                                                         String errorCode) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            assertError(access(content, i % 2 == 0 ? code : codeVariant), 404, errorCode);
+        }
+        MvcResult limited = access(content, code);
+        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
+        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+    }
+
+    @Test
     void invalidInvitationCodesAreRejected() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         assertError(access(code, "x".repeat(101)), 400, "VALIDATION_FAILED");
         assertError(access(code, " "), 400, "VALIDATION_FAILED");
     }
 
     @Test
     void bodyValidationPreservesPlainTextAndRejectsNonScalarOrOversizedInput() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitation = invite(code, INVITE, 1, null);
         for (String body : List.of("", " \t\n\u00A0\uFEFF", "bad\0", "🧧".repeat(301))) {
             assertError(send(code, body), 400, "VALIDATION_FAILED");
         }
         String raw = """
-                {"invitationCode":"T-010_AB","body":23}
+                {"invitationCode":"T-010_AB","body":{}}
                 """;
-        assertError(mvc.perform(json(post(DRAW + code + "/messages"), raw)).andReturn(),
+        assertError(mvc.perform(json(post(DRAW + code + "/message"), raw)).andReturn(),
                 400, "VALIDATION_FAILED");
-        assertError(mvc.perform(json(post(DRAW + code + "/messages"),
+        assertError(mvc.perform(json(post(DRAW + code + "/message"),
                         "{\"invitationCode\":\"T-010_AB\",\"body\":\"\\uD800\"}")).andReturn(),
                 400, "VALIDATION_FAILED");
         assertThat(used(invitation)).isZero();
         String text = " <tag>" + "🧧".repeat(293) + "\n";
         long id = data(ok(send(code, text))).path("messageId").asLong();
-        assertThat(data(ok(manageGet(code + "/messages/" + id))).path("body").asString()).isEqualTo(text);
+        assertThat(data(ok(manageGet(code + "/message/" + id))).path("body").asString()).isEqualTo(text);
     }
 
     @Test
-    void messageInvitationAlwaysUsesOneAndPreservesUsage() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+    void messageInvitationAlwaysUsesOneForCreateBatchAndUpdate() throws Exception {
+        String code = event("MESSAGE", null, null);
         String[] counts = {"", ",\"allowedDrawCount\":null", ",\"allowedDrawCount\":0",
                 ",\"allowedDrawCount\":-3", ",\"allowedDrawCount\":1", ",\"allowedDrawCount\":9"};
         for (int i = 0; i < counts.length; i++) {
-            String request = "{\"contentCode\":\"" + code + "\",\"code\":\"C" + i + "\"" + counts[i] + "}";
-            JsonNode created = data(ok(mvc.perform(auth(json(post(INVITATIONS), request), owner)).andReturn()));
-            assertThat(created.path("allowedDrawCount").asInt()).isEqualTo(1);
-            assertThat(jdbc.queryForObject("select allowed_draw_count from invitation_codes where id = ?", Integer.class,
-                    created.path("id").asLong())).isEqualTo(1);
+            String item = "{\"code\":\"C" + i + "\",\"name\":\"Guest\",\"active\":false" + counts[i] + "}";
+            JsonNode single = data(ok(manageJson(post(invitationPath(code)), item)));
+            assertThat(single.path("allowedDrawCount").asInt()).isEqualTo(1);
+            assertThat(single.path("active").asBoolean()).isTrue();
+            String batch = "{\"invitationCodes\":[" + item.replace("C" + i, "B" + i) + "]}";
+            assertThat(data(ok(manageJson(post(invitationPath(code) + "/batch"), batch)))
+                    .get(0).path("allowedDrawCount").asInt()).isEqualTo(1);
         }
         long id = invite(code, INVITE, 0, END);
         ok(send(code, "message"));
-        for (String value : List.of("", ",\"allowedDrawCount\":null", ",\"allowedDrawCount\":-2", ",\"allowedDrawCount\":0", ",\"allowedDrawCount\":7")) {
-            JsonNode updated = data(ok(mvc.perform(auth(json(put(INVITATIONS + "/" + id),
-                    "{\"name\":\"guest\",\"active\":true" + value + "}"), owner)).andReturn()));
+        for (String count : counts) {
+            JsonNode updated = data(ok(manageJson(put(invitationPath(code) + "/" + id),
+                    "{\"name\":\"Guest\",\"active\":true" + count + "}")));
             assertThat(updated.path("allowedDrawCount").asInt()).isEqualTo(1);
             assertThat(updated.path("usedDrawCount").asInt()).isEqualTo(1);
-            assertThat(Instant.parse(updated.path("expiresAt").asString())).isEqualTo(END);
+            assertThat(updated.path("expiresAt").isNull()).isTrue();
             assertThat(used(id)).isEqualTo(1);
         }
-        String invalidJsonType = "{\"contentCode\":\"" + code + "\",\"code\":\"BAD\",\"allowedDrawCount\":\"not-a-number\"}";
-        assertError(mvc.perform(auth(json(post(INVITATIONS), invalidJsonType), owner)).andReturn(), 400, "VALIDATION_FAILED");
+        assertError(manageJson(post(invitationPath(code) + "/batch"), """
+                {"invitationCodes":[{"code":"same","name":"One"},{"code":" SAME ","name":"Two"}]}
+                """), 409, "DRAW_CODE_DUPLICATE");
     }
 
     @Test
-    void rewardInvitationValidationAndBatchBehaviorRemainUnchanged() throws Exception {
-        for (String type : List.of("DRAW", "QUIZ")) {
-            String code = event(type, START, START);
-            String prefix = "{\"contentCode\":\"" + code + "\",\"code\":\"A\",\"name\":\"Guest\"";
-            MvcResult missing = mvc.perform(auth(json(post(INVITATIONS), prefix + "}"), owner)).andReturn();
-            assertError(missing, 400, "VALIDATION_FAILED");
-            assertThat(body(missing).path("message").asString()).isEqualTo("허용 추첨 횟수를 입력해 주세요.");
-            assertThat(body(missing).path("fieldErrors").path("allowedDrawCount").asString()).isEqualTo("허용 추첨 횟수를 입력해 주세요.");
-            MvcResult negative = mvc.perform(auth(json(post(INVITATIONS), prefix + ",\"allowedDrawCount\":-1}"), owner)).andReturn();
-            assertError(negative, 400, "VALIDATION_FAILED");
-            assertThat(body(negative).path("message").asString()).isEqualTo("허용 추첨 횟수는 0 이상이어야 합니다.");
-            assertThat(body(negative).path("fieldErrors").path("allowedDrawCount").asString()).isEqualTo("허용 추첨 횟수는 0 이상이어야 합니다.");
-            long id = data(ok(mvc.perform(auth(json(post(INVITATIONS), prefix + ",\"allowedDrawCount\":3}"), owner)).andReturn())).path("id").asLong();
-            assertThat(data(ok(manageInvitationGet(id))).path("allowedDrawCount").asInt()).isEqualTo(3);
-            assertError(mvc.perform(auth(json(put(INVITATIONS + "/" + id), "{\"name\":\"Guest\",\"active\":true}"), owner)).andReturn(),
-                    400, "INVITATION_CODE_ALLOWED_COUNT_REQUIRED");
-            MvcResult negativeUpdate = mvc.perform(auth(json(put(INVITATIONS + "/" + id),
-                    "{\"name\":\"Guest\",\"active\":true,\"allowedDrawCount\":-1}"), owner)).andReturn();
-            assertError(negativeUpdate, 400, "VALIDATION_FAILED");
-            assertThat(body(negativeUpdate).path("fieldErrors").path("allowedDrawCount").asString()).isEqualTo("허용 추첨 횟수는 0 이상이어야 합니다.");
-            jdbc.update("update invitation_codes set used_draw_count = 2 where id = ?", id);
-            MvcResult lowerResult = mvc.perform(auth(json(put(INVITATIONS + "/" + id),
-                    "{\"name\":\"Guest\",\"active\":true,\"allowedDrawCount\":1}"), owner)).andReturn();
-            if (POSTGRES_URL == null) {
-                JsonNode lower = data(ok(lowerResult));
-                assertThat(lower.path("allowedDrawCount").asInt()).isEqualTo(1);
-                assertThat(lower.path("usedDrawCount").asInt()).isEqualTo(2);
-            } else {
-                assertError(lowerResult, 500, "INTERNAL_ERROR");
+    void drawInvitationCountIsRequiredAndCannotBeLowerThanUsage() throws Exception {
+        String code = event("DRAW", START, END);
+        String invitePath = invitationPath(code);
+        String base = "{\"code\":\"A\",\"name\":\"Guest\"";
+        for (String count : List.of("", ",\"allowedDrawCount\":-1")) {
+            MvcResult single = manageJson(post(invitePath), base + count + "}");
+            assertError(single, 400, "VALIDATION_FAILED");
+            assertThat(body(single).path("fieldErrors").has("allowedDrawCount")).isTrue();
+            String batch = "{\"invitationCodes\":[" + base + count + "}]}";
+            assertError(manageJson(post(invitePath + "/batch"), batch), 400, "VALIDATION_FAILED");
+        }
+        long id = invite(code, "A", 3, null);
+        String item = invitePath + "/" + id;
+        assertError(manageJson(put(item), """
+                {"name":"Guest","active":true}
+                """), 400, "INVITATION_CODE_ALLOWED_COUNT_REQUIRED");
+        jdbc.update("update invitation_codes set used_draw_count = 2 where id = ?", id);
+        MvcResult lower = manageJson(put(item), """
+                {"name":"Guest","active":true,"allowedDrawCount":1}
+                """);
+        assertError(lower, 400, "VALIDATION_FAILED");
+        assertThat(body(lower).path("fieldErrors").has("allowedDrawCount")).isTrue();
+        assertThat(data(ok(manageInvitationGet(code, id))).path("allowedDrawCount").asInt()).isEqualTo(3);
+        assertThat(used(id)).isEqualTo(2);
+
+        JsonNode batch = data(ok(manageJson(post(invitePath + "/batch"), """
+                {"invitationCodes":[{"code":"B","name":"Guest","allowedDrawCount":0}]}
+                """)));
+        assertThat(batch.get(0).path("allowedDrawCount").asInt()).isZero();
+    }
+
+    @Test
+    void bothTypesRequireInvitationNamesAndRejectWrongInputTypes() throws Exception {
+        for (String type : List.of("DRAW", "MESSAGE")) {
+            String code = event(type, null, null);
+            String path = invitationPath(code);
+            long id = invite(code, INVITE, 2, null);
+            for (String name : List.of("", ",\"name\":null", ",\"name\":\"\"", ",\"name\":\"  \"", ",\"name\":{}")) {
+                String item = "{\"code\":\"NEW\",\"allowedDrawCount\":2" + name + "}";
+                assertError(manageJson(post(path), item), 400, "VALIDATION_FAILED");
+                assertError(manageJson(post(path + "/batch"), "{\"invitationCodes\":[" + item + "]}"),
+                        400, "VALIDATION_FAILED");
+                assertError(manageJson(put(path + "/" + id), "{\"active\":true,\"allowedDrawCount\":2" + name + "}"),
+                        400, "VALIDATION_FAILED");
             }
-            String batchPrefix = "{\"contentCode\":\"" + code + "\",\"invitationCodes\":[{\"code\":\"B\",\"name\":\"Guest\"";
-            assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + "}]}"), owner)).andReturn(), 400, "VALIDATION_FAILED");
-            assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + ",\"allowedDrawCount\":-1}]}"), owner)).andReturn(), 400, "VALIDATION_FAILED");
-            JsonNode batch = data(ok(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchPrefix + ",\"allowedDrawCount\":0}]}"), owner)).andReturn()));
-            assertThat(batch.get(0).path("allowedDrawCount").asInt()).isZero();
+            assertError(manageJson(post(path + "/batch"), "{\"invitationCodes\":[null]}"), 400, "VALIDATION_FAILED");
+            assertError(manageJson(post(path), """
+                    {"code":"NEW","name":"Guest","allowedDrawCount":"many"}
+                    """), 400, "VALIDATION_FAILED");
+            assertError(manageJson(put(path + "/" + id), """
+                    {"name":"Guest","allowedDrawCount":2,"active":"sometimes"}
+                    """), 400, "VALIDATION_FAILED");
+            assertError(manageJson(put(path + "/" + id), """
+                    {"name":"Guest","allowedDrawCount":2}
+                    """), 400, "VALIDATION_FAILED");
         }
     }
 
     @Test
-    void rewardInvitationNamesCanBeOmittedOrNull() throws Exception {
-        for (String type : List.of("DRAW", "QUIZ")) {
-            String contentCode = event(type, null, null);
-            for (String invitation : List.of("OMITTED", "EXPLICIT_NULL")) {
-                var request = mapper.createObjectNode().put("contentCode", contentCode)
-                        .put("code", invitation).put("allowedDrawCount", 1);
-                if (invitation.equals("EXPLICIT_NULL")) {
-                    request.putNull("name");
-                }
-                JsonNode created = data(ok(mvc.perform(auth(json(post(INVITATIONS), request.toString()), owner))
-                        .andReturn()));
-                assertThat(invitationName(created.path("id").asLong())).isNull();
-            }
-
-            String batchRequest = """
-                    {"contentCode":"%s","invitationCodes":[
-                        {"code":"BATCH_OMITTED","allowedDrawCount":1},
-                        {"code":"BATCH_NULL","name":null,"allowedDrawCount":1}
-                    ]}
-                    """.formatted(contentCode);
-            JsonNode batch = data(ok(mvc.perform(auth(json(post(INVITATIONS + "/batch"), batchRequest), owner))
-                    .andReturn()));
-            assertThat(batch.size()).isEqualTo(2);
-            assertThat(invitationName(batch.get(0).path("id").asLong())).isNull();
-            assertThat(invitationName(batch.get(1).path("id").asLong())).isNull();
-
-            long omittedNameId = invite(contentCode, "CLEAR_OMITTED", 2, null);
-            long explicitNullId = invite(contentCode, "CLEAR_NULL", 2, null);
-            assertThat(invitationName(omittedNameId)).isEqualTo("Guest");
-            assertThat(invitationName(explicitNullId)).isEqualTo("Guest");
-            ok(mvc.perform(auth(json(put(INVITATIONS + "/" + omittedNameId),
-                    """
-                    {"allowedDrawCount":2,"active":true}
-                    """), owner)).andReturn());
-            ok(mvc.perform(auth(json(put(INVITATIONS + "/" + explicitNullId),
-                    """
-                    {"name":null,"allowedDrawCount":2,"active":true}
-                    """), owner)).andReturn());
-            assertThat(invitationName(omittedNameId)).isNull();
-            assertThat(invitationName(explicitNullId)).isNull();
+    void expirationAndRevocationPoliciesAreShared() throws Exception {
+        for (String type : List.of("DRAW", "MESSAGE")) {
+            time.set(START);
+            String code = event(type, null, null);
+            String path = invitationPath(code);
+            assertError(createInvitation(code, INVITE, 1, START), 400, "VALIDATION_FAILED");
+            assertError(manageJson(post(path + "/batch"), """
+                    {"invitationCodes":[{"code":"EXPIRED","name":"Guest","allowedDrawCount":1,
+                    "expiresAt":"2026-11-30T23:59:59Z"}]}
+                    """), 400, "VALIDATION_FAILED");
+            long id = invite(code, INVITE, 1, END);
+            String item = path + "/" + id;
+            time.set(END.plusSeconds(1));
+            assertError(access(code, INVITE), 400, "CODE_EXPIRED");
+            String update = "{\"name\":\"Guest\",\"active\":true,\"allowedDrawCount\":1";
+            ok(manageJson(put(item), update + ",\"expiresAt\":\"2026-12-01T09:01:00+09:00\"}"));
+            assertError(manageJson(put(item), update + ",\"expiresAt\":\"2026-12-01T00:00:00Z\"}"),
+                    400, "VALIDATION_FAILED");
+            ok(manageJson(put(item), update + ",\"expiresAt\":\"2026-12-01T00:02:00Z\"}"));
+            ok(access(code, INVITE));
+            JsonNode cleared = data(ok(manageJson(put(item), update + ",\"expiresAt\":null}")));
+            assertThat(cleared.path("expiresAt").isNull()).isTrue();
+            ok(manageJson(put(item), update.replace("true", "false") + "}"));
+            assertError(access(code, INVITE), 400, "CODE_INACTIVE");
+            ok(manageDelete(code + "/invitation-codes/" + id));
+            assertError(access(code, INVITE), 404, "CODE_NOT_FOUND");
+            assertError(createInvitation(code, INVITE, 1, null), 409, "DRAW_CODE_DUPLICATE");
+            assertError(manageJson(post(path + "/batch"), """
+                    {"invitationCodes":[{"code":"NEW","name":"Guest","allowedDrawCount":1},
+                                        {"code":"T-010_AB","name":"Guest","allowedDrawCount":1}]}
+                    """), 409, "DRAW_CODE_DUPLICATE");
+            assertThat(data(ok(manageGet(code + "/invitation-codes"))).isEmpty()).isTrue();
         }
     }
 
     @Test
-    void invitationManagementProtectsCountRelationshipAndRevocation() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
-        assertError(createInvitation(code, INVITE, 1, START), 400, "VALIDATION_FAILED");
-        assertError(mvc.perform(auth(json(post(INVITATIONS + "/batch"), mapper.writeValueAsString(Map.of(
-                        "contentCode", code,
-                        "invitationCodes", List.of(Map.of("code", INVITE, "allowedDrawCount", 1))))), owner)).andReturn(),
-                400, "CONTENT_TYPE_INVALID");
+    void sharedVerifyKeepsTypeSpecificDetailAndFeatureRoutesEnforceTypes() throws Exception {
+        String message = event("MESSAGE", null, null);
+        invite(message, INVITE, 1, null);
+        JsonNode messageVerify = data(ok(access(message, " t-010_ab ")));
+        assertThat(messageVerify.path("type").asString()).isEqualTo("MESSAGE");
+        assertThat(messageVerify.path("detail").propertyNames()).containsExactlyInAnyOrder("submitted", "canRewrite", "messageId");
+        for (String suffix : List.of("rewards", "results")) {
+            assertError(participantDrawGet(message, suffix, INVITE), 400, "CONTENT_TYPE_INVALID");
+            assertError(manageGet(message + "/draw/" + suffix), 400, "CONTENT_TYPE_INVALID");
+        }
+        assertError(rewardDraw(message), 400, "CONTENT_TYPE_INVALID");
 
-        long id = invite(code, INVITE, 1, END);
-        assertThat(data(ok(manageInvitationGet(id))).path("name").asString()).isEmpty();
-        ok(mvc.perform(auth(json(put(INVITATIONS + "/" + id), """
-                {"name":"Guest","active":false,"allowedDrawCount":9,"expiresAt":null,"code":"OTHER"}
-                """), owner)).andReturn());
-        JsonNode updated = data(ok(manageInvitationGet(id)));
-        assertThat(updated.path("code").asString()).isEqualTo(INVITE);
-        assertThat(updated.path("contentCode").asString()).isEqualTo(code);
-        assertThat(updated.path("allowedDrawCount").asInt()).isEqualTo(1);
-        assertThat(Instant.parse(updated.path("expiresAt").asString())).isEqualTo(END);
-        assertError(access(code, INVITE), 400, "CODE_INACTIVE");
-        ok(mvc.perform(auth(json(put(INVITATIONS + "/" + id), "{\"active\":true}"), owner)).andReturn());
-        assertThat(invitationName(id)).isEmpty();
-
-        time.set(END);
-        assertError(access(code, INVITE), 400, "CODE_EXPIRED");
-        time.set(START);
-        long messageId = data(ok(send(code, "kept by host"))).path("messageId").asLong();
-        ok(mvc.perform(auth(delete(INVITATIONS + "/" + id), owner)).andReturn());
-        assertError(reset(code, messageId), 404, "CODE_NOT_FOUND");
-        assertError(createInvitation(code, INVITE, 1, null), 409, "DRAW_CODE_DUPLICATE");
-        assertThat(data(ok(manageGet(code + "/messages/" + messageId))).path("body").asString())
-                .isEqualTo("kept by host");
+        String draw = event("DRAW", START, END);
+        invite(draw, INVITE, 2, null);
+        assertThat(detail(draw).has("submissionStatus")).isFalse();
+        assertThat(detail(message).path("type").asString()).isEqualTo("MESSAGE");
+        assertError(send(draw, "wrong feature"), 400, "CONTENT_TYPE_INVALID");
+        assertError(manageGet(draw + "/message/summary"), 400, "CONTENT_TYPE_INVALID");
+        assertError(access(draw, "t-010_ab"), 404, "CODE_NOT_FOUND");
+        JsonNode drawVerify = data(ok(access(draw, INVITE)));
+        assertThat(drawVerify.path("type").asString()).isEqualTo("DRAW");
+        assertThat(drawVerify.path("detail").propertyNames())
+                .containsExactlyInAnyOrder("name", "remainingCount", "canDraw", "drawStatus");
+        assertThat(drawVerify.path("detail").path("remainingCount").asInt()).isEqualTo(2);
+        assertError(rewardDraw(draw), 400, "NO_AVAILABLE_REWARD");
+        assertError(createContent("QUIZ", null, null, null), 400, "CONTENT_TYPE_INVALID");
+        assertError(createContent("MESSAGEBOX", null, null, null), 400, "VALIDATION_FAILED");
+        assertThat(data(ok(updateContent(draw, "MESSAGE"))).path("type").asString()).isEqualTo("DRAW");
+        assertThat(data(ok(updateContent(message, "DRAW"))).path("type").asString()).isEqualTo("MESSAGE");
+        assertThat(detail(message).path("description").isNull()).isTrue();
+        assertThat(data(ok(createContent("MESSAGE", null, null, null))).path("description").isNull()).isTrue();
     }
 
     @Test
-    void rewardAndMessageEntryPointsEnforceTypesWithoutChangingLegacyResponses() throws Exception {
-        String messageCode = event("MESSAGEBOX", null, null);
-        invite(messageCode, INVITE, 1, null);
-        assertThat(data(ok(manageGet(messageCode))).path("type").asString()).isEqualTo("MESSAGEBOX");
-        assertThat(data(ok(mvc.perform(auth(get(MANAGE), owner)).andReturn())).toString()).contains(messageCode);
-        for (String path : List.of("/api/draw/verify", "/api/draw/rewards", "/api/draw/results")) {
-            assertError(mvc.perform(get(path).param("contentCode", messageCode).param("invitationCode", INVITE))
-                    .andReturn(), 400, "CONTENT_TYPE_INVALID");
-        }
-        assertError(rewardDraw(messageCode), 400, "CONTENT_TYPE_INVALID");
-        assertError(mvc.perform(auth(get("/api/manage/rewards").param("contentCode", messageCode), owner))
-                .andReturn(), 400, "CONTENT_TYPE_INVALID");
-        assertError(mvc.perform(auth(get("/api/manage/draw-results").param("contentCode", messageCode), owner))
-                .andReturn(), 400, "CONTENT_TYPE_INVALID");
-        assertError(updateContent(messageCode, "DRAW"), 400, "CONTENT_TYPE_INVALID");
+    void legacyQuizCanBeReadWithoutAddingQuizDrawSupport() throws Exception {
+        String code = event("DRAW", null, null);
+        invite(code, INVITE, 1, null);
+        jdbc.update("update contents set type = 'QUIZ' where code = ?", code);
 
-        for (String type : List.of("DRAW", "QUIZ")) {
-            String rewardCode = event(type, START, START);
-            invite(rewardCode, INVITE, 2, null);
-            assertThat(detail(rewardCode).has("submissionStatus")).isFalse();
-            assertError(updateContent(rewardCode, "MESSAGEBOX"), 400, "CONTENT_TYPE_INVALID");
-            assertError(access(rewardCode, INVITE), 400, "CONTENT_TYPE_INVALID");
-            assertError(manageGet(rewardCode + "/messages/summary"), 400, "CONTENT_TYPE_INVALID");
-            MvcResult absent = mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
-                    .param("invitationCode", "invalid")).andReturn();
-            assertThat(status(absent)).isEqualTo(404);
-            assertThat(body(absent).path("errorCode").asString()).isEqualTo("CODE_NOT_FOUND");
-            assertThat(data(ok(mvc.perform(get("/api/draw/verify").param("contentCode", rewardCode)
-                    .param("invitationCode", INVITE)).andReturn())).path("remainingCount").asInt()).isEqualTo(2);
-        }
+        assertThat(detail(code).path("type").asString()).isEqualTo("QUIZ");
+        assertThat(data(ok(updateContent(code, "DRAW"))).path("type").asString()).isEqualTo("QUIZ");
+        assertError(rewardDraw(code), 400, "CONTENT_TYPE_INVALID");
+        assertError(access(code, INVITE), 400, "CONTENT_TYPE_INVALID");
     }
 
     @Test
     void messageBasicInfoUpdateReplacesDatesAndControlsSubmission() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         invite(code, INVITE, 1, null);
         String path = MANAGE + "/" + code;
-        String body = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\"}";
+        String body = "{\"type\":\"MESSAGE\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\"}";
         String visitor = createIdentity();
         assertError(mvc.perform(auth(json(put(path), body), visitor)).andReturn(), 404, "CONTENT_NOT_FOUND");
         ok(mvc.perform(auth(json(put(path), body), owner)).andReturn());
@@ -489,32 +546,28 @@ class MessageApiIntegrationTest {
         assertThat(detail(code).path("description").asString()).isEqualTo("New question");
         assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("SCHEDULED");
         assertError(send(code, "entry"), 400, "CONTENT_NOT_STARTED");
-        String endOnly = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":null,\"endAt\":\"2026-12-01T00:01:00Z\"}";
+        String endOnly = "{\"type\":\"MESSAGE\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":null,\"endAt\":\"2026-12-01T00:01:00Z\"}";
         ok(mvc.perform(auth(json(put(path), endOnly), owner)).andReturn());
         assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("OPEN");
         time.set(END);
         assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("CLOSED");
         assertError(send(code, "entry"), 400, "CONTENT_EXPIRED");
-        String invalid = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\",\"endAt\":\"2026-12-01T00:01:00Z\"}";
+        String invalid = "{\"type\":\"MESSAGE\",\"title\":\"Changed\",\"description\":\"New question\",\"startAt\":\"2026-12-01T00:01:00Z\",\"endAt\":\"2026-12-01T00:01:00Z\"}";
         assertError(mvc.perform(auth(json(put(path), invalid), owner)).andReturn(), 400, "CONTENT_PERIOD_INVALID");
         String reversed = invalid.replace("2026-12-01T00:01:00Z\",\"endAt", "2026-12-01T00:02:00Z\",\"endAt");
         assertError(mvc.perform(auth(json(put(path), reversed), owner)).andReturn(), 400, "CONTENT_PERIOD_INVALID");
-        String clear = "{\"type\":\"MESSAGEBOX\",\"title\":\"Changed\",\"description\":\"New question\",\"endAt\":null}";
+        String clear = "{\"type\":\"MESSAGE\",\"title\":\"Changed\",\"description\":\"New question\",\"endAt\":null}";
         ok(mvc.perform(auth(json(put(path), clear), owner)).andReturn());
         assertThat(detail(code).path("submissionStatus").asString()).isEqualTo("OPEN");
         ok(send(code, "entry"));
-        for (String type : List.of("DRAW", "QUIZ")) {
-            String legacy = event(type, START, START);
-            ok(updateContent(legacy, type));
-        }
     }
 
     @Test
     void deletingMessageEventPreservesDataAndBlocksAccess() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitation = invite(code, INVITE, 1, null);
         long message = data(ok(send(code, "preserved"))).path("messageId").asLong();
-        ok(managePost(code + "/messages/draw"));
+        ok(managePost(code + "/message/draw"));
         String other = createIdentity();
         assertError(mvc.perform(auth(delete(MANAGE + "/" + code), other)).andReturn(), 404, "CONTENT_NOT_FOUND");
         assertThat(data(ok(manageDelete(code))).path("code").asString()).isEqualTo(code);
@@ -525,12 +578,12 @@ class MessageApiIntegrationTest {
         assertError(access(code, INVITE), 404, "CONTENT_NOT_FOUND");
         assertError(send(code, "another"), 404, "CONTENT_NOT_FOUND");
         assertError(reset(code, message), 404, "CONTENT_NOT_FOUND");
-        for (String path : List.of("/messages/summary", "/messages", "/messages/" + message)) {
+        for (String path : List.of("/message/summary", "/message", "/message/" + message)) {
             assertError(manageGet(code + path), 404, "CONTENT_NOT_FOUND");
         }
-        assertError(managePost(code + "/messages/draw"), 404, "CONTENT_NOT_FOUND");
-        assertError(manageDelete(code + "/messages/" + message), 404, "CONTENT_NOT_FOUND");
-        assertError(manageInvitationGet(invitation), 404, "DRAW_CODE_NOT_FOUND");
+        assertError(managePost(code + "/message/draw"), 404, "CONTENT_NOT_FOUND");
+        assertError(manageDelete(code + "/message/" + message), 404, "CONTENT_NOT_FOUND");
+        assertError(manageInvitationGet(code, invitation), 404, "CONTENT_NOT_FOUND");
         assertError(createInvitation(code, "NEW", 1, null), 404, "CONTENT_NOT_FOUND");
         assertThat(jdbc.queryForObject("select body from messages where id = ?", String.class, message)).isEqualTo("preserved");
         assertThat(jdbc.queryForObject("select drawn_at from messages where id = ?", Object.class, message)).isNotNull();
@@ -539,106 +592,395 @@ class MessageApiIntegrationTest {
 
     @Test
     void eventDeletionBlocksWaitingSubmission() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitation = invite(code, INVITE, 1, null);
         raceBehindOwnerLock(code, () -> manageDelete(code), () -> send(code, "late"), 404, "CONTENT_NOT_FOUND");
         assertThat(used(invitation)).isZero();
     }
 
     @Test
-    void openApiListsMessageOperationsAndRateLimitReturnsSafeRetryInfo() throws Exception {
+    void springdocDescribesNewPathsAndDiscriminatesVerifyDetail() throws Exception {
         JsonNode spec = body(ok(mvc.perform(get("/v3/api-docs")).andReturn()));
-        assertThat(spec.path("paths").path(DRAW + "{contentCode}/messages/verify")
-                .path("post").path("operationId").asString()).isEqualTo("verifyMessageAccess");
-        assertThat(spec.path("paths").path(DRAW + "{contentCode}/messages")
-                .path("post").path("operationId").asString()).isEqualTo("submitMessage");
-        assertThat(spec.path("paths").path(DRAW + "{contentCode}/messages/reset")
-                .path("post").path("operationId").asString()).isEqualTo("resetMessageSubmission");
-        for (String legacy : List.of("/message-access", "/my-message", "/my-message/reset")) {
-            assertThat(spec.path("paths").has(DRAW + "{contentCode}" + legacy)).isFalse();
-        }
-        assertThat(spec.path("paths").path(MANAGE + "/{contentCode}/messages/draw")
-                .path("post").path("security").get(0).has("bearerAuth")).isTrue();
-        assertThat(spec.path("paths").path(MANAGE + "/{contentCode}/messages/summary")
-                .path("get").path("operationId").asString()).isEqualTo("getMessageSummary");
-        assertThat(spec.path("paths").has(MANAGE + "/{contentCode}/message-summary")).isFalse();
-        assertThat(spec.path("paths").has(MANAGE + "/{contentCode}/message-draws")).isFalse();
-        assertThat(spec.path("components").path("schemas").path("ParticipantContentDetailResponse")
-                .path("properties").has("submissionStatus")).isTrue();
-        for (String schema : List.of("InvitationCodeCreateRequest", "InvitationCodeUpdateRequest")) {
-            JsonNode requestSchema = spec.path("components").path("schemas").path(schema);
-            assertThat(requestSchema.path("properties").path("allowedDrawCount").path("description").asString())
-                    .contains("MESSAGEBOX", "DRAW/QUIZ", "1");
-            assertThat(requestSchema.path("required").toString()).doesNotContain("allowedDrawCount");
-        }
-        assertThat(spec.path("components").path("schemas").path("InvitationCodeBatchCreateItem")
-                .path("required").toString()).contains("allowedDrawCount");
-        assertThat(spec.path("components").path("schemas").path("MessageSubmitRequest")
-                .path("properties").path("body").path("type").asString()).isEqualTo("string");
+        JsonNode paths = spec.path("paths");
+        String participant = DRAW + "{contentCode}";
+        String management = MANAGE + "/{contentCode}";
+        Map<String, List<String>> expected = Map.ofEntries(
+                Map.entry(MANAGE, List.of("get", "post")),
+                Map.entry(management, List.of("get", "put", "delete")),
+                Map.entry(management + "/invitation-codes", List.of("get", "post")),
+                Map.entry(management + "/invitation-codes/batch", List.of("post")),
+                Map.entry(management + "/invitation-codes/{invitationCodeId}", List.of("get", "put", "delete")),
+                Map.entry(management + "/draw/rewards", List.of("get", "post")),
+                Map.entry(management + "/draw/rewards/batch", List.of("post", "put", "delete")),
+                Map.entry(management + "/draw/rewards/{rewardId}", List.of("get", "put", "delete")),
+                Map.entry(management + "/draw/results", List.of("get")),
+                Map.entry(management + "/draw/results/{drawResultId}/delivery", List.of("put")),
+                Map.entry(management + "/message", List.of("get")),
+                Map.entry(management + "/message/summary", List.of("get")),
+                Map.entry(management + "/message/{messageId}", List.of("get", "delete")),
+                Map.entry(management + "/message/draw", List.of("post")),
+                Map.entry(participant, List.of("get")),
+                Map.entry(participant + "/verify", List.of("post")),
+                Map.entry(participant + "/draw/execute", List.of("post")),
+                Map.entry(participant + "/draw/results", List.of("get")),
+                Map.entry(participant + "/draw/rewards", List.of("get")),
+                Map.entry(participant + "/message", List.of("post")),
+                Map.entry(participant + "/message/reset", List.of("post"))
+        );
+        expected.forEach((path, methods) -> assertThat(paths.path(path).propertyNames())
+                .as(path).containsExactlyInAnyOrderElementsOf(methods));
+        assertThat(paths.propertyNames()).noneMatch(path -> path.startsWith("/api/draw")
+                || path.startsWith("/api/manage/invitation-codes") || path.startsWith("/api/manage/rewards")
+                || path.startsWith("/api/manage/draw-results") || path.contains("/messages"));
+        var operationIds = new java.util.HashSet<String>();
+        paths.forEach(path -> path.forEach(operation -> {
+            String id = operation.path("operationId").asString();
+            assertThat(id).isNotBlank();
+            assertThat(operationIds.add(id)).as(id).isTrue();
+        }));
 
-        String code = event("MESSAGEBOX", null, null);
-        invite(code, INVITE, 1, null);
-        for (int i = 0; i < 10; i++) {
-            ok(access(code, i % 2 == 0 ? INVITE : " t-010_ab "));
+        JsonNode verify = paths.path(participant + "/verify").path("post");
+        assertThat(verify.path("operationId").asString()).isEqualTo("verifyInvitation");
+        JsonNode notFound = verify.path("responses").path("404");
+        assertThat(notFound.path("description").asString())
+                .contains("CONTENT_NOT_FOUND는 콘텐츠가 없거나 삭제된 경우", "CODE_NOT_FOUND는 유효한 콘텐츠의 초대가 없거나 폐기된 경우");
+        JsonNode notFoundJson = notFound.path("content").path("application/json");
+        assertThat(notFoundJson.path("schema").path("$ref").asString()).isEqualTo("#/components/schemas/ApiResponseVoid");
+        JsonNode notFoundSchema = dereference(spec, notFoundJson.path("schema"));
+        assertThat(notFoundSchema.path("properties").propertyNames())
+                .contains("success", "message", "errorCode", "fieldErrors");
+        JsonNode examples = notFoundJson.path("examples");
+        assertThat(examples.propertyNames()).containsExactlyInAnyOrder("CONTENT_NOT_FOUND", "CODE_NOT_FOUND");
+        for (String errorCode : List.of("CONTENT_NOT_FOUND", "CODE_NOT_FOUND")) {
+            JsonNode example = examples.path(errorCode).path("value");
+            assertThat(example.propertyNames()).containsExactlyInAnyOrder("success", "message", "errorCode");
+            assertThat(example.path("success").isBoolean()).isTrue();
+            assertThat(example.path("success").asBoolean()).isFalse();
+            assertThat(example.path("errorCode").asString()).isEqualTo(errorCode);
+            assertThat(example.path("message").asString()).isNotBlank();
         }
-        MvcResult limited = access(code, INVITE);
-        assertError(limited, 429, "RATE_LIMIT_EXCEEDED");
-        assertThat(limited.getResponse().getHeader(HttpHeaders.RETRY_AFTER)).isNotBlank();
+        JsonNode request = dereference(spec, verify.path("requestBody").path("content")
+                .path("application/json").path("schema"));
+        assertThat(request.path("properties").propertyNames()).containsExactly("invitationCode");
+        assertThat(request.path("required").get(0).asString()).isEqualTo("invitationCode");
+        JsonNode envelope = dereference(spec, verify.path("responses").path("200").path("content")
+                .iterator().next().path("schema"));
+        JsonNode contract = dereference(spec, envelope.path("properties").path("data"));
+        assertThat(contract.path("oneOf").size()).isEqualTo(2);
+        assertThat(contract.path("discriminator").path("propertyName").asString()).isEqualTo("type");
+        assertThat(contract.path("discriminator").path("mapping").path("DRAW").asString())
+                .isEqualTo("#/components/schemas/DrawInvitationVerifyResponse");
+        assertThat(contract.path("discriminator").path("mapping").path("MESSAGE").asString())
+                .isEqualTo("#/components/schemas/MessageInvitationVerifyResponse");
+
+        JsonNode schemas = spec.path("components").path("schemas");
+        assertThat(schemas.path("DrawInvitationVerifyResponse").path("properties").path("type").path("enum").toString())
+                .isEqualTo("[\"DRAW\"]");
+        assertThat(schemas.path("MessageInvitationVerifyResponse").path("properties").path("type").path("enum").toString())
+                .isEqualTo("[\"MESSAGE\"]");
+        assertThat(schemas.path("ManagerContentCreateRequest").path("properties").path("type").path("enum").toString())
+                .contains("DRAW", "MESSAGE").doesNotContain("QUIZ", "MESSAGEBOX");
+        assertThat(schemas.path("DrawInvitationVerifyResponse").path("properties").path("detail").path("$ref").asString())
+                .endsWith("/CodeVerifyResponse");
+        assertThat(schemas.path("MessageInvitationVerifyResponse").path("properties").path("detail").path("$ref").asString())
+                .endsWith("/MessageSubmissionResponse");
+        assertThat(schemas.path("ParticipantContentDetailResponse").path("properties").propertyNames())
+                .containsExactlyInAnyOrder("code", "type", "title", "description", "createdAt", "startAt", "endAt", "submissionStatus");
+        assertThat(schemas.path("ManagerContentUpdateRequest").path("properties").has("type")).isFalse();
+        for (String name : List.of("InvitationCodeCreateRequest", "InvitationCodeUpdateRequest", "InvitationCodeBatchCreateItem")) {
+            assertThat(schemas.path(name).path("required").toString()).contains("name").doesNotContain("allowedDrawCount");
+        }
+        assertThat(schemas.path("InvitationCodeCreateRequest").path("properties").propertyNames())
+                .containsExactlyInAnyOrder("code", "name", "allowedDrawCount", "expiresAt");
+        JsonNode query = paths.path(participant + "/draw/results").path("get").path("parameters");
+        assertThat(query.size()).isEqualTo(2);
+        assertThat(query.toString()).contains("invitationCode", "query", "contentCode", "path");
+        assertThat(paths.path(management + "/message/draw").path("post").path("security").get(0).has("bearerAuth"))
+                .isTrue();
+    }
+
+    private JsonNode dereference(JsonNode spec, JsonNode schema) {
+        return schema.has("$ref") ? spec.at(schema.path("$ref").asString().substring(1)) : schema;
+    }
+
+    @Test
+    void drawLifecycleKeepsHistoryPrivateReadsAndDeliveryScoped() throws Exception {
+        String code = event("DRAW", START, END);
+        String unrelated = event("DRAW", null, null);
+        long invitation = invite(code, INVITE, 2, END);
+        String rewards = MANAGE + "/" + code + "/draw/rewards";
+        long rewardId = data(ok(manageJson(post(rewards), """
+                {"name":"Prize","weight":1,"stock":2,"active":true,"allowDuplicateReward":true}
+                """))).path("id").asLong();
+        assertThat(data(ok(manageGet(code + "/draw/rewards/" + rewardId))).path("name").asString()).isEqualTo("Prize");
+
+        time.set(START.minusNanos(1));
+        assertThat(accessDetail(ok(access(code, INVITE))).path("drawStatus").asString()).isEqualTo("CONTENT_NOT_STARTED");
+        assertError(rewardDraw(code), 400, "CONTENT_NOT_STARTED");
+        assertThat(historyCount(code)).isZero();
+
+        time.set(START);
+        String participant = createIdentity();
+        MvcResult verify = mvc.perform(auth(json(post(DRAW + code + "/verify"),
+                mapper.writeValueAsString(Map.of("invitationCode", INVITE))), participant)).andReturn();
+        assertThat(accessDetail(ok(verify)).path("drawStatus").asString()).isEqualTo("DRAWABLE");
+        assertThat(historyCount(code)).isEqualTo(1);
+        assertThat(used(invitation)).isZero();
+
+        String executingParticipant = createIdentity();
+        MvcResult draw = mvc.perform(auth(json(post(DRAW + code + "/draw/execute"),
+                mapper.writeValueAsString(Map.of("invitationCode", INVITE))), executingParticipant)).andReturn();
+        assertThat(ok(draw).getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        long resultId = data(draw).path("drawResultId").asLong();
+        assertThat(historyCount(code)).isEqualTo(2);
+        assertThat(used(invitation)).isEqualTo(1);
+
+        time.set(END);
+        assertThat(accessDetail(ok(access(code, INVITE))).path("drawStatus").asString()).isEqualTo("CONTENT_EXPIRED");
+        assertError(rewardDraw(code), 400, "CONTENT_EXPIRED");
+        time.set(END.plusSeconds(1));
+        participantIp = "127.0.0.2";
+        assertError(access(code, INVITE), 400, "CODE_EXPIRED");
+        assertError(rewardDraw(code), 400, "CODE_EXPIRED");
+        assertDrawReads(code, resultId, rewardId);
+
+        ok(manageJson(put(invitationPath(code) + "/" + invitation), """
+                {"name":"Guest","allowedDrawCount":2,"active":false,"expiresAt":null}
+                """));
+        assertError(access(code, INVITE), 400, "CODE_INACTIVE");
+        assertError(rewardDraw(code), 400, "CODE_INACTIVE");
+        assertDrawReads(code, resultId, rewardId);
+        assertThat(historyCount(code)).isEqualTo(2);
+        assertThat(used(invitation)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select stock from rewards where id = ?", Integer.class, rewardId)).isEqualTo(1);
+
+        String delivery = "/draw/results/" + resultId + "/delivery";
+        assertError(manageJson(put(MANAGE + "/" + unrelated + delivery), "{\"delivered\":true}"),
+                404, "DRAW_RESULT_NOT_FOUND");
+        assertError(mvc.perform(auth(json(put(MANAGE + "/" + code + delivery), "{\"delivered\":true}"),
+                createIdentity())).andReturn(), 404, "CONTENT_NOT_FOUND");
+        assertError(manageJson(put(MANAGE + "/" + code + delivery), "{\"delivered\":[]}"),
+                400, "VALIDATION_FAILED");
+        JsonNode delivered = data(ok(manageJson(put(MANAGE + "/" + code + delivery), "{\"delivered\":true}")));
+        assertThat(delivered.path("delivered").asBoolean()).isTrue();
+        JsonNode results = data(ok(manageGet(code + "/draw/results")));
+        assertThat(results.path("content").get(0).path("drawResultId").asLong()).isEqualTo(resultId);
+        ok(manageDelete(code + "/invitation-codes/" + invitation));
+        for (String resource : List.of("rewards", "results")) {
+            assertError(participantDrawGet(code, resource, INVITE), 404, "CODE_NOT_FOUND");
+        }
+        ok(manageDelete(code));
+        assertError(manageJson(put(MANAGE + "/" + code + delivery), "{\"delivered\":false}"),
+                404, "CONTENT_NOT_FOUND");
+        assertThat(jdbc.queryForObject("select delivered from draw_results where id = ?", Boolean.class, resultId)).isTrue();
+    }
+
+    private int historyCount(String code) {
+        return jdbc.queryForObject("""
+                select count(*) from participation_histories ph
+                join contents c on c.id = ph.content_id where c.code = ?
+                """, Integer.class, code);
+    }
+
+    private void assertDrawReads(String code, long resultId, long rewardId) throws Exception {
+        MvcResult results = ok(participantDrawGet(code, "results", INVITE));
+        MvcResult rewards = ok(participantDrawGet(code, "rewards", INVITE));
+        assertThat(results.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(rewards.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        assertThat(data(results).get(0).path("drawResultId").asLong()).isEqualTo(resultId);
+        assertThat(data(rewards).get(0).path("id").asLong()).isEqualTo(rewardId);
+    }
+
+    @Test
+    void nestedResourcesAndBatchesUsePathScopeAndKeepOwnershipErrors() throws Exception {
+        String first = event("DRAW", null, null);
+        String second = event("DRAW", null, null);
+        long invitation = invite(first, INVITE, 1, null);
+        String wrongInvitation = "/" + second + "/invitation-codes/" + invitation;
+        String invitationJson = "{\"name\":\"Guest\",\"allowedDrawCount\":1,\"active\":true}";
+        assertError(manageGet(wrongInvitation.substring(1)), 404, "DRAW_CODE_NOT_FOUND");
+        assertError(manageJson(put(MANAGE + wrongInvitation), invitationJson), 404, "DRAW_CODE_NOT_FOUND");
+        assertError(manageDelete(wrongInvitation.substring(1)), 404, "DRAW_CODE_NOT_FOUND");
+        assertThat(data(ok(manageInvitationGet(first, invitation))).path("id").asLong()).isEqualTo(invitation);
+
+        String rewardBody = "{\"name\":\"Original\",\"weight\":1,\"active\":true}";
+        String firstRewards = MANAGE + "/" + first + "/draw/rewards";
+        String secondRewards = MANAGE + "/" + second + "/draw/rewards";
+        JsonNode batch = data(ok(manageJson(post(firstRewards + "/batch"),
+                "{\"contentCode\":\"" + second + "\",\"rewards\":[" + rewardBody + "]}")));
+        long firstReward = batch.get(0).path("id").asLong();
+        assertThat(batch.get(0).path("contentCode").asString()).isEqualTo(first);
+        long secondReward = data(ok(manageJson(post(secondRewards), rewardBody))).path("id").asLong();
+        String wrongReward = second + "/draw/rewards/" + firstReward;
+        assertError(manageGet(wrongReward), 404, "REWARD_NOT_FOUND");
+        assertError(manageJson(put(MANAGE + "/" + wrongReward), rewardBody), 404, "REWARD_NOT_FOUND");
+        assertError(manageDelete(wrongReward), 404, "REWARD_NOT_FOUND");
+
+        String batchUpdate = """
+                {"rewards":[{"rewardId":%d,"name":"Scoped","weight":1,"active":true},
+                            {"rewardId":%d,"name":"Wrong content","weight":1,"active":true}]}
+                """.formatted(firstReward, secondReward);
+        assertError(manageJson(put(firstRewards + "/batch"), batchUpdate), 404, "REWARD_NOT_FOUND");
+        assertThat(data(ok(manageGet(first + "/draw/rewards/" + firstReward))).path("name").asString())
+                .isEqualTo("Original");
+        assertThat(data(ok(manageJson(put(firstRewards + "/batch"), """
+                {"rewards":[{"rewardId":%d,"name":"Updated","poolCount":2,"active":true}]}
+                """.formatted(firstReward)))).get(0).path("name").asString()).isEqualTo("Updated");
+        ok(manageJson(put(firstRewards + "/" + firstReward), rewardBody));
+        String visitor = createIdentity();
+        assertError(mvc.perform(auth(get(firstRewards + "/" + secondReward), visitor)).andReturn(),
+                403, "FORBIDDEN_CONTENT_ACCESS");
+        assertError(mvc.perform(auth(get(invitationPath(first) + "/" + invitation), visitor)).andReturn(),
+                403, "FORBIDDEN_CONTENT_ACCESS");
+        ok(manageDelete(first + "/draw/rewards/batch"));
+        assertThat(data(ok(manageGet(first + "/draw/rewards"))).isEmpty()).isTrue();
+        assertError(manageGet(first + "/draw/rewards/" + firstReward), 404, "REWARD_NOT_FOUND");
+        ok(manageDelete(second + "/draw/rewards/" + secondReward));
+    }
+
+    @Test
+    void concurrentDrawAndInvitationCreationKeepStockCountAndUniqueness() throws Exception {
+        String code = event("DRAW", null, null);
+        String path = MANAGE + "/" + code;
+        long first = invite(code, INVITE, 1, null);
+        long second = invite(code, "SECOND_INVITATION", 1, null);
+        long reward = data(ok(manageJson(post(path + "/draw/rewards"), """
+                {"name":"Last prize","poolCount":1,"active":true}
+                """))).path("id").asLong();
+        assertThat(race(() -> rewardDraw(code), () -> participantPost(code + "/draw/execute",
+                Map.of("invitationCode", "SECOND_INVITATION")))).extracting(this::status).containsExactlyInAnyOrder(200, 400);
+        assertThat(used(first) + used(second)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select pool_count from rewards where id = ?", Integer.class, reward)).isZero();
+        assertThat(data(ok(manageGet(code + "/draw/results"))).path("totalElements").asInt()).isEqualTo(1);
+
+        String batch = """
+                {"invitationCodes":[{"code":"DUP","name":"Guest","allowedDrawCount":1}]}
+                """;
+        List<MvcResult> creates = race(() -> createInvitation(code, "DUP", 1, null),
+                () -> manageJson(post(invitationPath(code) + "/batch"), batch));
+        assertThat(creates).extracting(this::status).containsExactlyInAnyOrder(200, 409);
+        assertError(creates.stream().filter(response -> status(response) == 409).findFirst().orElseThrow(),
+                409, "DRAW_CODE_DUPLICATE");
+    }
+
+    @Test
+    void drawResultStockAndUsageRollBackTogether() throws Exception {
+        String code = event("DRAW", null, null);
+        long invitation = invite(code, INVITE, 1, null);
+        long reward = data(ok(manageJson(post(MANAGE + "/" + code + "/draw/rewards"), """
+                {"name":"Prize","weight":1,"stock":1,"active":true}
+                """))).path("id").asLong();
+
+        rollBack(() -> rewardDraw(code));
+        assertThat(used(invitation)).isZero();
+        assertThat(lastUsedAt(invitation)).isNull();
+        assertThat(jdbc.queryForObject("select stock from rewards where id = ?", Integer.class, reward)).isEqualTo(1);
+        assertThat(data(ok(participantDrawGet(code, "results", INVITE))).isEmpty()).isTrue();
+        assertThat(data(ok(rewardDraw(code))).path("drawNo").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void malformedRequestsUseTheCommonErrorAndLegacyPathsRequireAuthentication() throws Exception {
+        String code = event("DRAW", null, null);
+        for (String payload : List.of("{}", "{\"invitationCode\":null}", "{\"invitationCode\":\" \"}",
+                "{\"invitationCode\":[]}", "{\"invitationCode\":{}}", "{")) {
+            assertError(mvc.perform(json(post(DRAW + code + "/verify"), payload)).andReturn(), 400, "VALIDATION_FAILED");
+        }
+        for (String payload : List.of("{\"type\":\"DRAW\"}", "{\"type\":\"DRAW\",\"title\":[]}",
+                "{\"type\":\"MESSAGE\",\"title\":\" \"}", "{\"type\":\"MESSAGE\",\"title\":\"X\",\"startAt\":\"tomorrow\"}")) {
+            assertError(manageJson(post(MANAGE), payload), 400, "VALIDATION_FAILED");
+        }
+        assertError(mvc.perform(get(DRAW + code + "/draw/rewards")).andReturn(), 400, "VALIDATION_FAILED");
+        assertError(participantDrawGet(code, "results", " "), 400, "VALIDATION_FAILED");
+        assertError(manageGet(code + "/invitation-codes/wrong-id"), 400, "VALIDATION_FAILED");
+        assertError(mvc.perform(auth(get(MANAGE + "/" + code + "/draw/results")
+                .param("delivered", "bad"), owner)).andReturn(), 400, "VALIDATION_FAILED");
+        assertError(mvc.perform(get("/api/draw/contents/" + code)).andReturn(), 401, "UNAUTHORIZED");
+        assertThat(status(mvc.perform(auth(get("/api/draw/contents/" + code), owner)).andReturn())).isEqualTo(404);
+        assertError(mvc.perform(post(DRAW + code + "/draw/results")).andReturn(), 401, "UNAUTHORIZED");
+        assertError(mvc.perform(get(invitationPath(code))).andReturn(), 401, "UNAUTHORIZED");
+    }
+
+    @Test
+    void malformedBodyValuesStaySeparateFromBeanValidation() throws Exception {
+        String code = event("MESSAGE", null, null);
+        String invitePath = invitationPath(code);
+        for (String count : List.of("\"many\"", "[]", "[1]", "{}")) {
+            String item = "{\"code\":\"B\",\"name\":\"Guest\",\"allowedDrawCount\":" + count + "}";
+            MvcResult malformed = manageJson(post(invitePath + "/batch"), "{\"invitationCodes\":[" + item + "]}");
+            assertError(malformed, 400, "VALIDATION_FAILED");
+            assertThat(body(malformed).has("fieldErrors")).isFalse();
+        }
+        MvcResult blankName = manageJson(post(invitePath + "/batch"),
+                "{\"invitationCodes\":[{\"code\":\"B\",\"name\":\" \"}]}");
+        assertError(blankName, 400, "VALIDATION_FAILED");
+        assertThat(body(blankName).path("fieldErrors").has("invitationCodes[0].name")).isTrue();
+        for (String id : List.of("\"many\"", "[]", "[1]", "\" \"", "null")) {
+            String reset = "{\"invitationCode\":\"T-010_AB\",\"messageId\":" + id + "}";
+            assertError(mvc.perform(json(post(DRAW + code + "/message/reset"), reset)).andReturn(),
+                    400, "VALIDATION_FAILED");
+        }
+        for (String time : List.of("{}", "[]", "[\"2026-12-01T00:00:00Z\"]", "\"2026-13-01T00:00:00Z\"")) {
+            String request = "{\"type\":\"MESSAGE\",\"title\":\"Question\",\"startAt\":" + time + "}";
+            assertError(manageJson(post(MANAGE), request), 400, "VALIDATION_FAILED");
+        }
+        ok(manageJson(post(MANAGE),
+                "{\"type\":\"MESSAGE\",\"title\":\"Question\",\"startAt\":\"2026-12-01T09:00:00+09:00\"}"));
     }
 
     @Test
     void sameInvitationAndLastCandidateRacesHaveExactlyOneWinner() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitation = invite(code, INVITE, 1, null);
         assertThat(race(() -> send(code, "one"), () -> send(code, "two")))
                 .extracting(this::status).containsExactlyInAnyOrder(200, 409);
         assertThat(used(invitation)).isEqualTo(1);
-        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("receivedCount").asLong()).isEqualTo(1);
-        assertThat(race(() -> managePost(code + "/messages/draw"), () -> managePost(code + "/messages/draw")))
+        assertThat(data(ok(manageGet(code + "/message/summary"))).path("receivedCount").asLong()).isEqualTo(1);
+        assertThat(race(() -> managePost(code + "/message/draw"), () -> managePost(code + "/message/draw")))
                 .extracting(this::status).containsExactlyInAnyOrder(200, 409);
-        assertThat(data(ok(manageGet(code + "/messages/summary"))).path("unopenedCount").asLong()).isZero();
+        assertThat(data(ok(manageGet(code + "/message/summary"))).path("unopenedCount").asLong()).isZero();
     }
 
     @Test
     void waitingMutationsValidateFreshInvitationAndMessageState() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitation = invite(code, INVITE, 1, null);
         raceBehindOwnerLock(code,
-                () -> mvc.perform(auth(json(put(INVITATIONS + "/" + invitation), "{\"active\":false}"), owner)).andReturn(),
+                () -> mvc.perform(auth(json(put(invitationPath(code) + "/" + invitation), "{\"name\":\"Guest\",\"active\":false}"), owner)).andReturn(),
                 () -> send(code, "late"), 400, "CODE_INACTIVE");
         assertThat(used(invitation)).isZero();
 
-        String deleteWins = event("MESSAGEBOX", null, null);
+        String deleteWins = event("MESSAGE", null, null);
         invite(deleteWins, INVITE, 1, null);
         long deletedId = data(ok(send(deleteWins, "remove"))).path("messageId").asLong();
         raceBehindOwnerLock(deleteWins,
-                () -> manageDelete(deleteWins + "/messages/" + deletedId),
-                () -> managePost(deleteWins + "/messages/draw"), 409, "NO_UNDRAWN_MESSAGE");
-        assertThat(data(ok(access(deleteWins, INVITE))).path("canRewrite").asBoolean()).isTrue();
+                () -> manageDelete(deleteWins + "/message/" + deletedId),
+                () -> managePost(deleteWins + "/message/draw"), 409, "NO_UNDRAWN_MESSAGE");
+        assertThat(accessDetail(ok(access(deleteWins, INVITE))).path("canRewrite").asBoolean()).isTrue();
 
-        String drawWins = event("MESSAGEBOX", null, null);
+        String drawWins = event("MESSAGE", null, null);
         long drawInvitation = invite(drawWins, INVITE, 1, null);
         long drawnId = data(ok(send(drawWins, "keep"))).path("messageId").asLong();
-        raceBehindOwnerLock(drawWins, () -> managePost(drawWins + "/messages/draw"),
+        raceBehindOwnerLock(drawWins, () -> managePost(drawWins + "/message/draw"),
                 () -> reset(drawWins, drawnId), 409, "MESSAGE_ALREADY_DRAWN");
         assertThat(used(drawInvitation)).isEqualTo(1);
-        assertThat(data(ok(manageGet(drawWins + "/messages/" + drawnId))).path("drawn").asBoolean()).isTrue();
+        assertThat(data(ok(manageGet(drawWins + "/message/" + drawnId))).path("drawn").asBoolean()).isTrue();
     }
 
     @Test
     void submissionAndResetRollBackWithTheInvitationUseCount() throws Exception {
-        String code = event("MESSAGEBOX", null, null);
+        String code = event("MESSAGE", null, null);
         long invitation = invite(code, INVITE, 1, null);
         rollBack(() -> send(code, "rollback"));
         assertThat(used(invitation)).isZero();
         assertThat(lastUsedAt(invitation)).isNull();
-        assertThat(data(ok(access(code, INVITE))).path("submitted").asBoolean()).isFalse();
+        assertThat(accessDetail(ok(access(code, INVITE))).path("submitted").asBoolean()).isFalse();
 
         long messageId = data(ok(send(code, "keep"))).path("messageId").asLong();
         rollBack(() -> reset(code, messageId));
         assertThat(used(invitation)).isEqualTo(1);
         assertThat(lastUsedAt(invitation)).isNotNull();
-        assertThat(data(ok(access(code, INVITE))).path("messageId").asLong()).isEqualTo(messageId);
+        assertThat(accessDetail(ok(access(code, INVITE))).path("messageId").asLong()).isEqualTo(messageId);
     }
 
     private void rollBack(Callable<MvcResult> action) {
@@ -655,11 +997,11 @@ class MessageApiIntegrationTest {
 
     @Test
     void submissionWaitingForTheEventLockUsesTheTimeAfterTheWait() throws Exception {
-        String code = event("MESSAGEBOX", START, END);
+        String code = event("MESSAGE", START, END);
         long invitation = invite(code, INVITE, 1, null);
         raceBehindOwnerLock(code, () -> {
             time.set(END);
-            return manageGet(code + "/messages/summary");
+            return manageGet(code + "/message/summary");
         }, () -> send(code, "too late"), 400, "CONTENT_EXPIRED");
         assertThat(used(invitation)).isZero();
     }
@@ -761,23 +1103,16 @@ class MessageApiIntegrationTest {
     }
 
     private MvcResult createInvitation(String code, String invitation, int count, Instant expiresAt) throws Exception {
-        var request = mapper.createObjectNode().put("contentCode", code).put("code", invitation)
-                .put("allowedDrawCount", count);
-        if (count == 2) {
-            request.put("name", "Guest");
-        }
+        var request = mapper.createObjectNode().put("code", invitation)
+                .put("allowedDrawCount", count).put("name", "Guest");
         if (expiresAt != null) {
             request.put("expiresAt", expiresAt.toString());
         }
-        return mvc.perform(auth(json(post(INVITATIONS), request.toString()), owner)).andReturn();
+        return manageJson(post(invitationPath(code)), request.toString());
     }
 
     private JsonNode detail(String code) throws Exception {
         return data(ok(mvc.perform(get(DRAW + code)).andReturn()));
-    }
-
-    private String invitationName(long id) {
-        return jdbc.queryForObject("select name from invitation_codes where id = ?", String.class, id);
     }
 
     private int used(long id) {
@@ -789,32 +1124,54 @@ class MessageApiIntegrationTest {
     }
 
     private MvcResult access(String code, String invitation) throws Exception {
-        return participantPost(code + "/messages/verify", Map.of("invitationCode", invitation));
+        return participantPost(code + "/verify", Map.of("invitationCode", invitation));
     }
 
     private MvcResult send(String code, String text) throws Exception {
-        return participantPost(code + "/messages", Map.of("invitationCode", INVITE, "body", text));
+        return participantPost(code + "/message", Map.of("invitationCode", INVITE, "body", text));
     }
 
     private MvcResult reset(String code, long messageId) throws Exception {
-        return participantPost(code + "/messages/reset", Map.of("invitationCode", INVITE, "messageId", messageId));
+        return participantPost(code + "/message/reset", Map.of("invitationCode", INVITE, "messageId", messageId));
     }
 
     private MvcResult participantPost(String path, Map<String, ?> fields) throws Exception {
-        return mvc.perform(json(post(DRAW + path), mapper.writeValueAsString(fields))).andReturn();
+        return mvc.perform(participantRequest(json(post(DRAW + path), mapper.writeValueAsString(fields)))).andReturn();
     }
 
     private MvcResult rewardDraw(String code) throws Exception {
-        return mvc.perform(json(post("/api/draw/execute"),
-                mapper.writeValueAsString(Map.of("contentCode", code, "invitationCode", INVITE)))).andReturn();
+        return participantPost(code + "/draw/execute", Map.of("invitationCode", INVITE));
+    }
+
+    private MvcResult participantDrawGet(String code, String resource, String invite) throws Exception {
+        return mvc.perform(participantRequest(get(DRAW + code + "/draw/" + resource).param("invitationCode", invite))).andReturn();
+    }
+
+    private MockHttpServletRequestBuilder participantRequest(MockHttpServletRequestBuilder request) {
+        return request.with(servletRequest -> {
+            servletRequest.setRemoteAddr(participantIp);
+            return servletRequest;
+        });
+    }
+
+    private String invitationPath(String code) {
+        return MANAGE + "/" + code + "/invitation-codes";
     }
 
     private MvcResult manageGet(String path) throws Exception {
         return mvc.perform(auth(get(MANAGE + "/" + path), owner)).andReturn();
     }
 
-    private MvcResult manageInvitationGet(long id) throws Exception {
-        return mvc.perform(auth(get(INVITATIONS + "/" + id), owner)).andReturn();
+    private MvcResult manageInvitationGet(String code, long id) throws Exception {
+        return manageGet(code + "/invitation-codes/" + id);
+    }
+
+    private MvcResult manageJson(MockHttpServletRequestBuilder request, String body) throws Exception {
+        return mvc.perform(auth(json(request, body), owner)).andReturn();
+    }
+
+    private JsonNode accessDetail(MvcResult response) throws Exception {
+        return data(response).path("detail");
     }
 
     private MvcResult managePost(String path) throws Exception {
