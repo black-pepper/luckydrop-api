@@ -13,11 +13,7 @@ public record UserInfo(
 ) {
 
     public static UserInfo from(User user) {
-        return from(user, null);
-    }
-
-    public static UserInfo from(User user, String suggestedName) {
         boolean completed = StringUtils.hasText(user.getName());
-        return new UserInfo(completed ? user.getName() : suggestedName, user.getCreatedAt(), completed);
+        return new UserInfo(completed ? user.getName() : null, user.getCreatedAt(), completed);
     }
 }

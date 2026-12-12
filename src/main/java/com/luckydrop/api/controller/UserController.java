@@ -3,8 +3,6 @@ package com.luckydrop.api.controller;
 import com.luckydrop.api.common.response.ApiResponse;
 import com.luckydrop.api.domain.user.dto.UserInfo;
 import com.luckydrop.api.domain.user.dto.UserRequest;
-import com.luckydrop.api.domain.user.entity.User;
-import com.luckydrop.api.security.CurrentUserAuthIdProvider;
 import com.luckydrop.api.service.CurrentUserService;
 import com.luckydrop.api.service.UserWithdrawalService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -12,7 +10,6 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -26,14 +23,11 @@ public class UserController {
 
     private final CurrentUserService currentUserService;
     private final UserWithdrawalService userWithdrawalService;
-    private final CurrentUserAuthIdProvider currentUserAuthIdProvider;
 
     @GetMapping("/user")
     @Operation(operationId = "getCurrentUser", summary = "현재 사용자 조회")
     public ResponseEntity<ApiResponse<UserInfo>> getCurrentUser() {
-        User user = currentUserService.getCurrentUserEntity();
-        String suggestedName = StringUtils.hasText(user.getName()) ? null : currentUserAuthIdProvider.getCurrentUserDisplayName();
-        return ResponseEntity.ok(ApiResponse.ok(UserInfo.from(user, suggestedName)));
+        return ResponseEntity.ok(ApiResponse.ok(currentUserService.getCurrentUserInfo()));
     }
 
     @PutMapping("/user")
