@@ -36,15 +36,14 @@ public class CurrentUserAuthIdProvider {
 
     public String getCurrentUserDisplayName() {
         Jwt jwt = getCurrentJwt();
-        Map<String, Object> userMetadata = jwt.getClaim("user_metadata");
-        if (userMetadata != null) {
+        Object metadata = jwt.getClaims().get("user_metadata");
+        if (metadata instanceof Map<?, ?> userMetadata) {
             String fullName = getStringClaim(userMetadata, "full_name");
             if (fullName != null) return fullName;
             String name = getStringClaim(userMetadata, "name");
             if (name != null) return name;
         }
-        String email = jwt.getClaim("email");
-        return StringUtils.hasText(email) ? email : null;
+        return null;
     }
 
     private Jwt getCurrentJwt() {
@@ -79,7 +78,7 @@ public class CurrentUserAuthIdProvider {
         }
     }
 
-    private String getStringClaim(Map<String, Object> map, String key) {
+    private String getStringClaim(Map<?, ?> map, String key) {
         Object value = map.get(key);
         return (value instanceof String s && StringUtils.hasText(s)) ? s : null;
     }

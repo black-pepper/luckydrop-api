@@ -5,6 +5,9 @@ import com.luckydrop.api.domain.user.dto.UserInfo;
 import com.luckydrop.api.domain.user.dto.UserRequest;
 import com.luckydrop.api.service.CurrentUserService;
 import com.luckydrop.api.service.UserWithdrawalService;
+import com.luckydrop.api.security.CurrentUserAuthIdProvider;
+import com.luckydrop.api.domain.user.entity.User;
+import org.springframework.util.StringUtils;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -22,10 +25,13 @@ public class UserController {
 
     private final CurrentUserService currentUserService;
     private final UserWithdrawalService userWithdrawalService;
+    private final CurrentUserAuthIdProvider currentUserAuthIdProvider;
 
     @GetMapping("/user")
     public ResponseEntity<ApiResponse<UserInfo>> getCurrentUser() {
-        return ResponseEntity.ok(ApiResponse.ok(UserInfo.from(currentUserService.getCurrentUserEntity())));
+        User user = currentUserService.getCurrentUserEntity();
+        String suggestedName = StringUtils.hasText(user.getName()) ? null : currentUserAuthIdProvider.getCurrentUserDisplayName();
+        return ResponseEntity.ok(ApiResponse.ok(UserInfo.from(user, suggestedName)));
     }
 
     @PutMapping("/user")
