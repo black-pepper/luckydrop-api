@@ -4,6 +4,7 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.user.dto.CurrentUser;
+import com.luckydrop.api.domain.user.dto.UserInfo;
 import com.luckydrop.api.domain.user.dto.UserRequest;
 import com.luckydrop.api.domain.user.entity.User;
 import com.luckydrop.api.domain.user.repository.UserRepository;
@@ -25,6 +26,15 @@ public class CurrentUserService {
     @Transactional
     public CurrentUser getCurrentUser() {
         return CurrentUser.from(getCurrentUserEntity());
+    }
+
+    @Transactional
+    public UserInfo getCurrentUserInfo() {
+        UserInfo info = UserInfo.from(getCurrentUserEntity());
+        if (info.profileCompleted()) {
+            return info;
+        }
+        return new UserInfo(currentUserAuthIdProvider.getCurrentUserDisplayName(), info.createdAt(), false);
     }
 
     @Transactional
@@ -72,7 +82,6 @@ public class CurrentUserService {
                 .orElseGet(() -> {
                     User newUser = new User();
                     newUser.setAuthId(authId);
-                    newUser.setName(currentUserAuthIdProvider.getCurrentUserDisplayName());
                     return userRepository.save(newUser);
                 });
     }
