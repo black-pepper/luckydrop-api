@@ -3,6 +3,7 @@ package com.luckydrop.api.domain.drawresult.repository;
 import com.luckydrop.api.domain.drawresult.dto.ManagerDrawResultSearchCondition;
 import com.luckydrop.api.domain.drawresult.entity.DrawResult;
 import com.luckydrop.api.domain.drawresult.entity.QDrawResult;
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.entity.QInvitationCode;
 import com.luckydrop.api.domain.reward.entity.QReward;
 import com.querydsl.core.types.dsl.BooleanExpression;
@@ -33,6 +34,7 @@ public class DrawResultRepositoryImpl implements DrawResultRepositoryCustom {
             ManagerDrawResultSearchCondition condition,
             Pageable pageable
     ) {
+        BooleanExpression invitationFilter = invitationCodeEq(condition.getInvitationCode());
         List<DrawResult> content = queryFactory
                 .selectFrom(drawResult)
                 .join(drawResult.invitationCode, invitationCode).fetchJoin()
@@ -42,7 +44,7 @@ public class DrawResultRepositoryImpl implements DrawResultRepositoryCustom {
                         drawnAtGoe(condition.getDrawnAtFrom()),
                         drawnAtLoe(condition.getDrawnAtTo()),
                         deliveredEq(condition.getDelivered()),
-                        invitationCodeEq(condition.getInvitationCode()),
+                        invitationFilter,
                         rewardNameContains(condition.getRewardName())
                 )
                 .orderBy(drawResult.drawnAt.desc(), drawResult.id.desc())
@@ -60,7 +62,7 @@ public class DrawResultRepositoryImpl implements DrawResultRepositoryCustom {
                         drawnAtGoe(condition.getDrawnAtFrom()),
                         drawnAtLoe(condition.getDrawnAtTo()),
                         deliveredEq(condition.getDelivered()),
-                        invitationCodeEq(condition.getInvitationCode()),
+                        invitationFilter,
                         rewardNameContains(condition.getRewardName())
                 )
                 .fetchOne();
@@ -80,8 +82,8 @@ public class DrawResultRepositoryImpl implements DrawResultRepositoryCustom {
         return delivered != null ? drawResult.delivered.eq(delivered) : null;
     }
 
-    private BooleanExpression invitationCodeEq(String invitationCodeValue) {
-        return StringUtils.hasText(invitationCodeValue) ? invitationCode.code.eq(invitationCodeValue) : null;
+    private BooleanExpression invitationCodeEq(String code) {
+        return StringUtils.hasText(code) ? invitationCode.code.eq(InvitationCode.normalizeCode(code)) : null;
     }
 
     private BooleanExpression rewardNameContains(String rewardName) {

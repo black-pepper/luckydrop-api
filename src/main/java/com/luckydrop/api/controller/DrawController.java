@@ -4,6 +4,7 @@ import com.luckydrop.api.common.response.ApiResponse;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationAccessRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.drawresult.dto.DrawResponse;
 import com.luckydrop.api.domain.drawresult.dto.DrawResultResponse;
 import com.luckydrop.api.domain.reward.dto.RewardResponse;
@@ -65,8 +66,9 @@ public class DrawController {
             HttpServletRequest httpServletRequest,
             @PathVariable @NotBlank String contentCode,
             @RequestBody @Valid InvitationAccessRequest request) {
+        String invitationCode = InvitationCode.normalizeCode(request.invitationCode());
         drawRateLimitService.checkContentLookupBudget(httpServletRequest, contentCode);
-        return privateResponse(contentService.verifyInvitation(contentCode, request.invitationCode(),
+        return privateResponse(contentService.verifyInvitation(contentCode, invitationCode,
                 code -> drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, code)));
     }
 
@@ -76,8 +78,9 @@ public class DrawController {
             HttpServletRequest httpServletRequest,
             @PathVariable @NotBlank String contentCode,
             @RequestBody @Valid InvitationAccessRequest request) {
-        drawRateLimitService.checkExecuteRequest(httpServletRequest, contentCode, request.invitationCode());
-        return privateResponse(drawService.draw(contentCode, request.invitationCode()));
+        String code = InvitationCode.normalizeCode(request.invitationCode());
+        drawRateLimitService.checkExecuteRequest(httpServletRequest, contentCode, code);
+        return privateResponse(drawService.draw(contentCode, code));
     }
 
     @Operation(operationId = "getParticipantContent", summary = "참가자용 콘텐츠 상세 조회", description = "콘텐츠 코드만으로 참가자에게 공개 가능한 콘텐츠 상세 정보를 조회한다.")
@@ -101,10 +104,11 @@ public class DrawController {
             HttpServletRequest httpServletRequest,
             @Parameter(description = "참가자가 진입한 콘텐츠 코드", example = "CONTENT-001")
             @PathVariable @NotBlank String contentCode,
-            @Parameter(description = "콘텐츠 내부에서만 유니크한 초대 코드", example = "INVITE-001")
+            @Parameter(description = InvitationCode.CODE_FORMAT, example = "INVITE-001")
             @RequestParam @NotBlank String invitationCode) {
-        drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, invitationCode);
-        return privateResponse(resultService.getResultsByCode(contentCode, invitationCode));
+        String code = InvitationCode.normalizeCode(invitationCode);
+        drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, code);
+        return privateResponse(resultService.getResultsByCode(contentCode, code));
     }
 
     @Operation(operationId = "getParticipantDrawRewards", summary = "참가자별 보상 목록 조회", description = "콘텐츠 코드와 초대 코드를 함께 받아 해당 참가자 기준으로 현재 추첨 가능한 보상 목록을 조회한다.")
@@ -113,10 +117,11 @@ public class DrawController {
             HttpServletRequest httpServletRequest,
             @Parameter(description = "참가자가 진입한 콘텐츠 코드", example = "CONTENT-001")
             @PathVariable @NotBlank String contentCode,
-            @Parameter(description = "콘텐츠 내부에서만 유니크한 초대 코드", example = "INVITE-001")
+            @Parameter(description = InvitationCode.CODE_FORMAT, example = "INVITE-001")
             @RequestParam @NotBlank String invitationCode) {
-        drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, invitationCode);
-        return privateResponse(rewardService.getAvailableRewards(contentCode, invitationCode));
+        String code = InvitationCode.normalizeCode(invitationCode);
+        drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, code);
+        return privateResponse(rewardService.getAvailableRewards(contentCode, code));
     }
 
     private <T> ResponseEntity<ApiResponse<T>> privateResponse(T data) {

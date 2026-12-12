@@ -29,10 +29,6 @@ public interface InvitationCodeRepository extends JpaRepository<InvitationCode, 
 
     Optional<InvitationCode> findByContentIdAndCode(Long contentId, String code);
 
-    @Query(value = "SELECT EXISTS (SELECT 1 FROM invitation_codes WHERE content_id = :contentId AND code = :code)",
-            nativeQuery = true)
-    boolean existsIncludingDeleted(@Param("contentId") Long contentId, @Param("code") String code);
-
     @Query("""
             SELECT ic
             FROM InvitationCode ic

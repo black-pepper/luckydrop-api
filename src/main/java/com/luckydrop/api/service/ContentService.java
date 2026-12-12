@@ -7,7 +7,6 @@ import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
-import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.message.entity.SubmissionStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -29,15 +28,13 @@ public class ContentService {
     public InvitationVerifyResponse verifyInvitation(
             String contentCode, String invitationCode, Consumer<String> checkInvitationBudget) {
         var type = contentRepository.findActiveTypeByCode(contentCode);
-        boolean message = type.orElse(null) == ContentType.MESSAGE;
-        String lookupCode = message ? InvitationCode.normalizeMessageCode(invitationCode) : invitationCode;
-        checkInvitationBudget.accept(lookupCode);
+        checkInvitationBudget.accept(invitationCode);
         if (type.isEmpty()) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
-        return message
-                ? new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, lookupCode))
-                : new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, lookupCode));
+        return type.get() == ContentType.MESSAGE
+                ? new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode))
+                : new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
     }
 
     @Transactional(readOnly = true)

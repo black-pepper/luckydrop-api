@@ -12,13 +12,17 @@ import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeUpdateRequest;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
-import java.util.List;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 @Service
@@ -46,30 +50,53 @@ public class ManagerInvitationCodeService {
 
     @Transactional
     public InvitationCodeResponse createInvitationCode(String contentCode, InvitationCodeCreateRequest request) {
-        Content content = getOwnedContentForCreation(contentCode);
-        InvitationCode invitation = buildInvitationCode(content, request.getCode(), request.getName(),
+        Content content = getOwnedContent(contentCode);
+        String code = InvitationCode.normalizeCode(request.getCode(), "code");
+        InvitationCode invitation = buildInvitationCode(content, code, request.getName(),
                 request.getAllowedDrawCount(), request.getExpiresAt(), OffsetDateTime.now(clock));
-        return new InvitationCodeResponse(invitationCodeRepository.save(invitation));
+        insertInvitations(List.of(invitation));
+        return new InvitationCodeResponse(invitation);
     }
 
     @Transactional
     public List<InvitationCodeResponse> createInvitationCodes(String contentCode, InvitationCodeBatchCreateRequest request) {
-        Content content = getOwnedContentForCreation(contentCode);
+        Content content = getOwnedContent(contentCode);
         OffsetDateTime now = OffsetDateTime.now(clock);
         Set<String> batchCodes = new HashSet<>();
-        List<InvitationCode> invitationCodes = request.getInvitationCodes().stream()
-                .map(item -> {
-                    InvitationCode invitation = buildInvitationCode(content, item.getCode(), item.getName(),
-                            item.getAllowedDrawCount(), item.getExpiresAt(), now);
-                    if (!batchCodes.add(invitation.getCode())) {
-                        throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
-                    }
-                    return invitation;
-                })
+        List<InvitationCode> invitations = new ArrayList<>();
+        var items = request.getInvitationCodes();
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            String code = InvitationCode.normalizeCode(item.getCode(), "invitationCodes[" + i + "].code");
+            InvitationCode invitation = buildInvitationCode(content, code, item.getName(),
+                    item.getAllowedDrawCount(), item.getExpiresAt(), now);
+            if (!batchCodes.add(code)) {
+                throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+            }
+            invitations.add(invitation);
+        }
+
+        // Acquire unique-index entries in the same order across batches, preserving response order.
+        List<InvitationCode> insertOrder = invitations.stream()
+                .sorted(Comparator.comparing(InvitationCode::getCode))
                 .toList();
-        return invitationCodeRepository.saveAll(invitationCodes).stream()
-                .map(InvitationCodeResponse::new)
-                .toList();
+        insertInvitations(insertOrder);
+        return invitations.stream().map(InvitationCodeResponse::new).toList();
+    }
+
+    private void insertInvitations(List<InvitationCode> invitations) {
+        try {
+            invitationCodeRepository.saveAllAndFlush(invitations);
+        } catch (DataIntegrityViolationException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                if (cause instanceof ConstraintViolationException violation
+                        && "23505".equals(violation.getSQLState())
+                        && "invitation_codes_content_id_code_key".equals(violation.getConstraintName())) {
+                    throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+                }
+            }
+            throw e;
+        }
     }
 
     @Transactional
@@ -114,25 +141,15 @@ public class ManagerInvitationCodeService {
         }
     }
 
-    private InvitationCode buildInvitationCode(Content content, String rawCode, String name, Integer count,
+    private InvitationCode buildInvitationCode(Content content, String code, String name, Integer count,
                                                OffsetDateTime expiresAt, OffsetDateTime now) {
         int allowedCount = allowedCount(content, count, true);
         validateExpiration(expiresAt, null, now);
-        String code = content.isMessage() ? InvitationCode.normalizeMessageCode(rawCode) : rawCode;
-        if (invitationCodeRepository.existsIncludingDeleted(content.getId(), code)) {
-            throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
-        }
         return new InvitationCode(code, name, content, allowedCount, expiresAt);
     }
 
     private Content getOwnedContent(String contentCode) {
         return validateOwner(contentRepository.findByCodeWithUser(contentCode)
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND)));
-    }
-
-    private Content getOwnedContentForCreation(String contentCode) {
-        // Serialize duplicate detection and insertion for the same content, including DRAW batches.
-        return validateOwner(contentRepository.findByCodeForUpdate(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND)));
     }
 

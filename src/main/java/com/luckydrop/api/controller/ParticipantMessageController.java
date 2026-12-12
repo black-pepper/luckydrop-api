@@ -33,7 +33,7 @@ public class ParticipantMessageController {
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> submit(
             @PathVariable @NotBlank String contentCode, @Valid @RequestBody MessageSubmitRequest request,
             HttpServletRequest httpRequest) {
-        String invitationCode = InvitationCode.normalizeMessageCode(request.invitationCode());
+        String invitationCode = InvitationCode.normalizeCode(request.invitationCode());
         drawRateLimitService.checkExecuteRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.submit(contentCode, invitationCode, request.body()));
     }
@@ -44,7 +44,7 @@ public class ParticipantMessageController {
     public ResponseEntity<ApiResponse<MessageSubmissionResponse>> reset(
             @PathVariable @NotBlank String contentCode, @Valid @RequestBody MessageResetRequest request,
             HttpServletRequest httpRequest) {
-        String invitationCode = InvitationCode.normalizeMessageCode(request.invitationCode());
+        String invitationCode = InvitationCode.normalizeCode(request.invitationCode());
         drawRateLimitService.checkExecuteRequest(httpRequest, contentCode, invitationCode);
         return response(messageService.reset(contentCode, invitationCode, request.messageId()));
     }

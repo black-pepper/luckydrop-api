@@ -56,8 +56,7 @@ public class DrawRateLimitService {
             return;
         }
         String clientIp = resolveClientIp(request);
-        // The shared verify route must resolve the type before choosing the invitation key.
-        // Reject exhausted common buckets before that lookup without charging the request twice.
+        // Reject exhausted common buckets before the content lookup without charging the request twice.
         List<RateLimitRule> rules = commonRules(clientIp, contentCode);
         long waitNanos = rules.stream().filter(RateLimitRule::isEnabled)
                 .map(rule -> buckets.getIfPresent(rule.key()))

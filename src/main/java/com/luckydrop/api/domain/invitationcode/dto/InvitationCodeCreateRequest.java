@@ -1,8 +1,8 @@
 package com.luckydrop.api.domain.invitationcode.dto;
 
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -13,7 +13,7 @@ import java.time.OffsetDateTime;
 public class InvitationCodeCreateRequest {
 
     @NotBlank(message = "초대 코드를 입력해 주세요.")
-    @Size(max = 100, message = "초대 코드는 100자 이하여야 합니다.")
+    @Schema(description = InvitationCode.CODE_FORMAT)
     private String code;
 
     @NotBlank(message = "초대 이름을 입력해 주세요.")
