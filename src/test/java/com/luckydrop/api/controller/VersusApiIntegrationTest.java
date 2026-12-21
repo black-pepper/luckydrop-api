@@ -328,6 +328,22 @@ class VersusApiIntegrationTest {
     }
 
     @Test
+    void purgesOnTheCalendarAnniversaryOfLeapDay() throws Exception {
+        now.set(Instant.parse("2028-02-29T13:00:00Z"));
+        String game = balance();
+        var guest = invite(game, "Guest");
+        String match = start(game, guest);
+        action(game, Action.CLOSE, 2, match, 200);
+        action(game, Action.COMPLETE, 3, null, 200);
+        now.set(Instant.parse("2030-02-28T12:59:59Z"));
+        job.reconcile();
+        assertThat(countFor(game, "versus_matches")).isOne();
+        now.set(Instant.parse("2030-02-28T13:00:00Z"));
+        job.reconcile();
+        assertThat(countFor(game, "versus_matches")).isZero();
+    }
+
+    @Test
     void longLivedStreamsLeaveConnectionsAvailableForRestRequests() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");

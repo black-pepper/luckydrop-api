@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Month;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -22,7 +23,7 @@ public class VersusLifecycleService {
 
     @Transactional(readOnly = true)
     public List<Long> due(OffsetDateTime now) {
-        return repository.dueGames(now.minusHours(24), now.minusDays(30), now.minusYears(2));
+        return repository.dueGames(now.minusHours(24), now.minusDays(30), retentionCandidateCutoff(now));
     }
 
     @Transactional
@@ -35,7 +36,8 @@ public class VersusLifecycleService {
 
     @Transactional
     public void reconcile(String contentCode) {
-        Long contentId = repository.dueGame(contentCode, OffsetDateTime.now(clock));
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        Long contentId = repository.dueGame(contentCode, now, retentionCandidateCutoff(now));
         if (contentId != null) {
             VersusGame game = repository.game(contentId, true);
             applyDeadlines(game, OffsetDateTime.now(clock));
@@ -77,6 +79,16 @@ public class VersusLifecycleService {
             }
         }
         game.complete(at);
+    }
+
+    private OffsetDateTime retentionCandidateCutoff(OffsetDateTime now) {
+        OffsetDateTime cutoff = now.minusYears(2);
+        // Calendar addition and subtraction differ at leap day. Recheck the exact expiry under the lock.
+        if (now.getMonth() == Month.FEBRUARY && (now.getDayOfMonth() == 29
+                || (now.getDayOfMonth() == 28 && cutoff.toLocalDate().isLeapYear()))) {
+            return cutoff.plusDays(1);
+        }
+        return cutoff;
     }
 
     static OffsetDateTime resultExpiresAt(VersusGame game) {

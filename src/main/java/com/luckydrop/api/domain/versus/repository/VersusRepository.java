@@ -193,13 +193,13 @@ public class VersusRepository {
                 .setParameter("retentionCutoff", retentionCutoff).getResultList();
     }
 
-    public Long dueGame(String contentCode, OffsetDateTime now) {
+    public Long dueGame(String contentCode, OffsetDateTime now, OffsetDateTime retentionCutoff) {
         var query = em.createQuery("""
                 select g.contentId from VersusGame g join Content c on c.id = g.contentId
                 where c.code = :code and (
                 """ + DEADLINES + ")", Long.class);
         return query.setParameter("code", contentCode).setParameter("pauseCutoff", now.minusHours(24))
-                .setParameter("completeCutoff", now.minusDays(30)).setParameter("retentionCutoff", now.minusYears(2))
+                .setParameter("completeCutoff", now.minusDays(30)).setParameter("retentionCutoff", retentionCutoff)
                 .getSingleResultOrNull();
     }
 
