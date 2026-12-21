@@ -39,9 +39,6 @@ public class VersusLifecycleService {
         if (contentId != null) {
             VersusGame game = repository.game(contentId, true);
             applyDeadlines(game, OffsetDateTime.now(clock));
-            repository.flush();
-            // The following request read starts a fresh snapshot, including with Open EntityManager in View.
-            repository.detach(game);
         }
     }
 

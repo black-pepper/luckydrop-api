@@ -28,14 +28,6 @@ public class VersusRepository {
         return em.find(VersusGame.class, contentId, lock ? LockModeType.PESSIMISTIC_WRITE : LockModeType.NONE);
     }
 
-    public void detach(VersusGame game) {
-        em.detach(game);
-    }
-
-    public void clearSnapshot() {
-        em.clear();
-    }
-
     public <T> T insert(T entity) {
         em.persist(entity);
         return entity;

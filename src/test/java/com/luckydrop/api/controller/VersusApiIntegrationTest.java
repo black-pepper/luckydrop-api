@@ -327,6 +327,18 @@ class VersusApiIntegrationTest {
         action(game, Action.START, 1, null, 409);
     }
 
+    @Test
+    void longLivedStreamsLeaveConnectionsAvailableForRestRequests() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        for (int tab = 0; tab < 12; tab++) {
+            subscribe(game, guest.code(), 200);
+        }
+        action(game, Action.START, 1, null, 200);
+        data(player(get(playerPath(game) + "/state"), guest.code()), 200);
+    }
+
     private boolean asyncCompleted(MvcResult result) {
         try {
             result.getAsyncResult(0);
@@ -452,7 +464,10 @@ class VersusApiIntegrationTest {
                         status.setRollbackOnly();
                     }
                 }));
-                await(secondConnected);
+                if (!secondConnected.await(8, TimeUnit.SECONDS)) {
+                    secondResult.get(1, TimeUnit.SECONDS);
+                    throw new AssertionError("Second PostgreSQL transaction did not obtain a backend");
+                }
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 do {
                     if (secondResult.isDone()) {

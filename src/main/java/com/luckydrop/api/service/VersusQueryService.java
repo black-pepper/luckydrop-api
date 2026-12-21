@@ -88,8 +88,6 @@ public class VersusQueryService {
     }
 
     public Snapshot snapshot(Viewer viewer, long seenRevision, boolean refresh) {
-        // The initial SSE snapshot follows admission in the same HTTP request but uses its own transaction.
-        repository.clearSnapshot();
         var content = access.content(viewer.contentCode(), false);
         var game = access.game(content, false);
         InvitationCode invitation = null;
