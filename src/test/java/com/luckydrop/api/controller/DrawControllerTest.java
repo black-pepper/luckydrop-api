@@ -7,6 +7,8 @@ import com.luckydrop.api.config.ClockConfig;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
+import com.luckydrop.api.service.VersusLifecycleService;
+import com.luckydrop.api.service.VersusQueryService;
 import com.luckydrop.api.service.CodeService;
 import com.luckydrop.api.service.ParticipantMessageService;
 import com.luckydrop.api.service.ContentService;
@@ -69,6 +71,12 @@ class DrawControllerTest {
 
     @MockitoBean
     private ParticipantMessageService participantMessageService;
+
+    @MockitoBean
+    private VersusQueryService versusQueryService;
+
+    @MockitoBean
+    private VersusLifecycleService versusLifecycleService;
 
     @Test
     void contentDetailChecksRateLimitBeforeServiceCall() throws Exception {

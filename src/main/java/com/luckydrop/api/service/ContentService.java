@@ -4,7 +4,6 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.content.entity.Content;
-import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
 import com.luckydrop.api.domain.message.entity.SubmissionStatus;
@@ -24,6 +23,8 @@ public class ContentService {
     private final Clock clock;
     private final CodeService codeService;
     private final ParticipantMessageService participantMessageService;
+    private final VersusQueryService versusQueries;
+    private final VersusLifecycleService versusLifecycle;
 
     public InvitationVerifyResponse verifyInvitation(
             String contentCode, String invitationCode, Consumer<String> checkInvitationBudget) {
@@ -32,9 +33,14 @@ public class ContentService {
         if (type.isEmpty()) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
-        return type.get() == ContentType.MESSAGE
-                ? new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode))
-                : new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
+        return switch (type.get()) {
+            case MESSAGE -> new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode));
+            case DRAW, QUIZ -> new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
+            case VERSUS -> {
+                versusLifecycle.reconcile(contentCode);
+                yield new InvitationVerifyResponse.Versus(versusQueries.verify(contentCode, invitationCode));
+            }
+        };
     }
 
     @Transactional(readOnly = true)

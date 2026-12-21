@@ -1,0 +1,635 @@
+package com.luckydrop.api.controller;
+
+import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
+import com.luckydrop.api.domain.content.repository.ContentRepository;
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
+import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
+import com.luckydrop.api.domain.versus.entity.VersusRules.Action;
+import com.luckydrop.api.service.VersusEventService;
+import com.luckydrop.api.service.VersusLifecycleJob;
+import com.luckydrop.api.service.VersusQueryService;
+import com.luckydrop.api.service.VersusQueryService.Viewer;
+import jakarta.servlet.AsyncContext;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+
+@SpringBootTest(properties = {
+        "SUPABASE_ISSUER_URI=http://127.0.0.1:1/auth/v1",
+        "SUPABASE_SERVICE_ROLE_KEY=test-only",
+        "app.security.draw-rate-limit.enabled=false"
+})
+@ActiveProfiles({"develop", "test"})
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
+class VersusApiIntegrationTest {
+    private static final String MANAGE = "/api/manage/contents";
+    private static final String PUBLIC = "/api/contents";
+    private static final String HEADER = ParticipantVersusController.INVITATION_HEADER;
+    private static final String PG_URL = System.getenv("LUCKYDROP_VERSUS_TEST_POSTGRES_URL");
+    private static final Instant START = Instant.parse("2026-07-01T00:00:00Z");
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        if (PG_URL != null) {
+            if (!PG_URL.matches("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/luckydrop_versus_test")) {
+                throw new IllegalArgumentException("Use a disposable loopback luckydrop_versus_test database");
+            }
+            registry.add("spring.datasource.url", () -> PG_URL);
+            registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+            registry.add("spring.datasource.username", () -> "computer");
+            registry.add("spring.datasource.password", () -> "");
+            registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+            registry.add("spring.jpa.properties.hibernate.dialect", () -> "org.hibernate.dialect.PostgreSQLDialect");
+        }
+    }
+
+    @Autowired private MockMvc mvc;
+    @Autowired private ObjectMapper mapper;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private ContentRepository contentRepository;
+    @Autowired private InvitationCodeRepository invitationRepository;
+    @Autowired private PlatformTransactionManager transactions;
+    @Autowired private VersusLifecycleJob job;
+    @Autowired private VersusEventService eventService;
+    @MockitoBean private JwtDecoder decoder;
+    @MockitoSpyBean private Clock clock;
+    @MockitoSpyBean private VersusQueryService queries;
+
+    private final AtomicReference<Instant> now = new AtomicReference<>(START);
+    private final List<AsyncContext> streams = new ArrayList<>();
+    private String token;
+
+    @BeforeEach
+    void identity() {
+        doAnswer(call -> now.get()).when(clock).instant();
+        token = identityToken();
+    }
+
+    @AfterEach
+    void disconnect() {
+        streams.forEach(AsyncContext::complete);
+    }
+
+    @Test
+    void legacyCreationAndVerificationContractsRemainIntact() throws Exception {
+        for (String type : List.of("DRAW", "MESSAGE")) {
+            String contentCode = data(owner(post(MANAGE), Map.of("type", type, "title", "Legacy")), 200)
+                    .path("code").asString();
+            var invitation = invite(contentCode, "Guest");
+            var verify = verify(contentCode, invitation.code());
+            assertThat(verify.path("type").asString()).isEqualTo(type);
+            assertThat(verify.path("detail").isObject()).isTrue();
+        }
+        data(owner(post(MANAGE), Map.of("type", "QUIZ", "title", "Legacy")), 400);
+        var quiz = contentRepository.saveAndFlush(new Content(UUID.randomUUID().toString(), ContentType.QUIZ,
+                null, "Existing quiz", null));
+        String code = freshCode();
+        invitationRepository.saveAndFlush(new InvitationCode(code, "Guest", quiz, 1, null));
+        var result = execute(json(post(PUBLIC + "/" + quiz.getCode() + "/verify"), Map.of("invitationCode", code)));
+        assertThat(result.getResponse().getStatus()).isEqualTo(400);
+        assertThat(body(result).path("errorCode").asString()).isEqualTo("CONTENT_TYPE_INVALID");
+    }
+
+    @Test
+    void requiresCompleteConfigurationAndLocksTheDraftAtLobbyOpen() throws Exception {
+        data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Missing config")), 400);
+        var content = balance();
+        var game = managerPath(content);
+        var replacement = Map.of("expectedControlVersion", 0, "mode", "BALANCE",
+                "questions", List.of(Map.of("question", "  New question  ", "a", "  Left ", "b", " Right  ")));
+        assertThat(data(owner(put(game + "/config"), replacement), 200).path("questions").get(0)
+                .path("question").asString()).isEqualTo("New question");
+        data(owner(put(game + "/config"), Map.of("expectedControlVersion", 1, "mode", "WORLD_CUP",
+                "candidates", List.of("One", "Two"))), 400);
+        data(owner(put(game + "/config"), Map.of("expectedControlVersion", 1, "mode", "BALANCE",
+                "questions", List.of(Map.of("question", "Invalid", "a", "Left", "b", " Left ")))), 400);
+        assertThat(data(owner(get(game + "/config")), 200).path("questions").get(0)
+                .path("question").asString()).isEqualTo("New question");
+        action(content, Action.OPEN_LOBBY, 1, null, 200);
+        data(owner(put(MANAGE + "/" + content), Map.of("title", "Locked title")), 409);
+        action(content, Action.CANCEL_LOBBY, 2, null, 200);
+        data(owner(put(MANAGE + "/" + content), Map.of("title", "Editable title")), 200);
+    }
+
+    @Test
+    void verifiesWithoutAdmissionAndSeparatesTheScreensThroughCompletion() throws Exception {
+        var game = balance();
+        var guest = invite(game, "First name");
+        var spectator = invite(game, "Spectator");
+        assertThat(verify(game, guest.code()).path("detail").propertyNames())
+                .containsExactlyInAnyOrder("mode", "status", "lobbyOpen", "nickname");
+        assertThat(data(player(get(playerPath(game) + "/state"), guest.code()), 200).path("voteVersion").asLong()).isZero();
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.START, 1, null, 409);
+        var first = subscribe(game, guest.code(), 200);
+        var second = subscribe(game, guest.code(), 200);
+        streams.remove(first.getRequest().getAsyncContext());
+        first.getRequest().getAsyncContext().complete();
+        String match = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        String voteRequest = UUID.randomUUID().toString();
+        vote(game, guest.code(), match, "A", 0, voteRequest, 200);
+        vote(game, guest.code(), match, "A", 0, voteRequest, 200);
+        String chatRequest = UUID.randomUUID().toString();
+        String chat = chat(game, guest.code(), match, chatRequest, 200).path("chatCode").asString();
+        assertThat(chat(game, guest.code(), match, chatRequest, 200).path("chatCode").asString()).isEqualTo(chat);
+        assertThat(execute(player(json(post(playerPath(game) + "/matches/" + match + "/chats"),
+                Map.of("requestId", UUID.randomUUID(), "body", "Later")), guest.code())).getResponse()
+                .getHeader("Retry-After")).isEqualTo("3");
+
+        var state = data(player(get(playerPath(game) + "/state"), guest.code()), 200);
+        assertThat(state.path("voteVersion").asLong()).isEqualTo(1);
+        assertThat(state.propertyNames()).doesNotContain("aLive", "aRecentChats", "controlVersion", "schedule", "finalTally");
+        var other = data(player(get(playerPath(game) + "/state"), spectator.code()), 200);
+        assertThat(other.path("voteVersion").asLong()).isZero();
+        var host = data(owner(get(managerPath(game) + "/state")), 200);
+        assertThat(host.propertyNames()).doesNotContain("aLive", "aRecentChats", "side", "lastRequestId");
+        var main = data(owner(get(managerPath(game) + "/main")), 200);
+        assertThat(main.path("aLive").path("count").asInt()).isEqualTo(1);
+        assertThat(main.path("aRecentChats").get(0).path("nickname").asString()).isEqualTo("First name");
+        assertThat(main.propertyNames()).doesNotContain("side", "lastRequestId", "controlVersion");
+        data(get(managerPath(game) + "/main"), 401);
+
+        vote(game, guest.code(), match, null, 1, UUID.randomUUID().toString(), 200);
+        vote(game, guest.code(), match, "A", 0, voteRequest, 409);
+        vote(game, guest.code(), match, "B", 2, UUID.randomUUID().toString(), 200);
+        updateInvitation(game, guest, "Renamed", false);
+        data(player(get(playerPath(game) + "/state"), guest.code()), 400);
+        main = data(owner(get(managerPath(game) + "/main")), 200);
+        assertThat(main.path("aRecentChats").get(0).path("nickname").asString()).isEqualTo("Renamed");
+        assertThat(main.path("bLive").path("count").asLong()).isEqualTo(1);
+        data(owner(delete(MANAGE + "/" + game + "/invitation-codes/" + guest.id())), 200);
+        data(player(get(playerPath(game) + "/state"), guest.code()), 404);
+        action(game, Action.CLOSE, 2, match, 200);
+        assertThat(voteCount(game)).isZero();
+        assertThat(data(owner(get(managerPath(game) + "/main")), 200).path("finalTally").path("bCount").asLong()).isEqualTo(1);
+        action(game, Action.COMPLETE, 3, null, 200);
+        var results = data(player(get(playerPath(game) + "/results"), spectator.code()), 200);
+        assertThat(results.path("matches").size()).isEqualTo(1);
+        assertThat(results.path("matches").get(0).propertyNames()).doesNotContain("nicknames", "side");
+        data(player(get(playerPath(game) + "/results"), guest.code()), 404);
+        assertThat(data(player(get(playerPath(game) + "/matches/" + match + "/chats").param("side", "A"),
+                spectator.code()), 200).path("items").size()).isEqualTo(1);
+        data(owner(patch(managerPath(game) + "/chats/" + chat), Map.of("hidden", true)), 200);
+        assertThat(data(player(get(playerPath(game) + "/matches/" + match + "/chats").param("side", "A"),
+                spectator.code()), 200).path("items").isEmpty()).isTrue();
+        data(owner(delete(MANAGE + "/" + game)), 200);
+        data(player(get(playerPath(game) + "/results"), spectator.code()), 404);
+    }
+
+    @Test
+    void restoresPausedAdmissionAndRunsOverdueTransitionsAndIdempotentPurge() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        var outsider = invite(game, "Outsider");
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        var originalStream = subscribe(game, guest.code(), 200);
+        String match = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
+        String chatRequest = UUID.randomUUID().toString();
+        chat(game, guest.code(), match, chatRequest, 200);
+        now.set(START.plus(Duration.ofHours(24)));
+        vote(game, guest.code(), match, "B", 1, UUID.randomUUID().toString(), 409);
+        assertThat(data(owner(get(managerPath(game) + "/state")), 200).path("status").asString()).isEqualTo("PAUSED");
+        streams.remove(originalStream.getRequest().getAsyncContext());
+        originalStream.getRequest().getAsyncContext().complete();
+        subscribe(game, outsider.code(), 409);
+        var resumedStream = subscribe(game, guest.code(), 200);
+        assertThat(resumedStream.getResponse().getContentAsString()).contains("event:snapshot");
+        assertThat(data(player(get(playerPath(game) + "/state"), guest.code()), 200)
+                .path("voteVersion").asLong()).isEqualTo(1);
+
+        now.set(START.plus(Duration.ofDays(91)));
+        job.reconcile();
+        assertThat(voteCount(game)).isZero();
+        var completed = data(player(get(playerPath(game) + "/results"), guest.code()), 200);
+        assertThat(OffsetDateTime.parse(completed.path("completedAt").asString()).toInstant())
+                .isEqualTo(START.plus(Duration.ofDays(31)));
+        assertThat(completed.path("matches").isEmpty()).isTrue();
+        assertThat(data(player(get(playerPath(game) + "/chats/receipts/" + chatRequest), guest.code()), 200)
+                .path("accepted").asBoolean()).isTrue();
+        assertThat(data(player(get(playerPath(game) + "/chats/receipts/" + chatRequest), outsider.code()), 200)
+                .path("accepted").asBoolean()).isFalse();
+        data(player(get(playerPath(game) + "/matches/" + match + "/chats").param("side", "A"), guest.code()), 404);
+        now.set(OffsetDateTime.parse(completed.path("expiresAt").asString()).toInstant());
+        job.reconcile();
+        job.reconcile();
+        data(player(get(playerPath(game) + "/results"), guest.code()), 410);
+        assertThat(countFor(game, "versus_options")).isZero();
+        assertThat(countFor(game, "versus_matches")).isZero();
+        assertThat(countFor(game, "versus_chats")).isZero();
+        assertThat(countFor(game, "versus_admissions")).isZero();
+        assertThat(data(owner(get(managerPath(game) + "/state")), 200).path("status").asString()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void deliversACommitDuringSubscriptionAndClosesStreamsAfterRevocation() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        CountDownLatch initialRead = new CountDownLatch(1);
+        CountDownLatch finishInitialization = new CountDownLatch(1);
+        doAnswer(call -> {
+            Object snapshot = call.callRealMethod();
+            initialRead.countDown();
+            await(finishInitialization);
+            return snapshot;
+        }).when(queries).snapshot(any(Viewer.class), eq(-1L), eq(true));
+
+        MvcResult stream;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var opening = executor.submit(() -> subscribe(game, guest.code(), 200));
+            try {
+                await(initialRead);
+                data(owner(put(managerPath(game) + "/chat-settings"),
+                        Map.of("enabled", false, "expectedControlVersion", 1)), 200);
+            } finally {
+                finishInitialization.countDown();
+            }
+            stream = opening.get(5, TimeUnit.SECONDS);
+        }
+        waitFor(() -> stream.getResponse().getContentAsString().contains("event:state"));
+        assertThat(stream.getResponse().getContentAsString()).contains("event:snapshot", "\"chatEnabled\":false");
+        assertThat(stream.getResponse().getContentAsString()).doesNotContain("aLive", "controlVersion", "schedule");
+
+        updateInvitation(game, guest, "Guest", false);
+        waitFor(() -> asyncCompleted(stream));
+        data(player(get(playerPath(game) + "/state"), guest.code()), 400);
+        updateInvitation(game, guest, "Guest", true);
+        var newStream = subscribe(game, guest.code(), 200);
+        action(game, Action.START, 2, null, 200);
+        data(owner(delete(MANAGE + "/" + game)), 200);
+        waitFor(() -> asyncCompleted(newStream));
+    }
+
+    @Test
+    void heartbeatRevalidatesExpiryWithNoGameWrites() throws Exception {
+        String game = balance();
+        String code = freshCode();
+        data(owner(post(MANAGE + "/" + game + "/invitation-codes"), Map.of("code", code, "name", "Guest",
+                "expiresAt", START.plusSeconds(5).toString())), 200);
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        var stream = subscribe(game, code, 200);
+        jdbc.update("""
+                update versus_games set chat_enabled=false, revision=revision+1
+                where content_id=(select id from contents where code=?)
+                """, game);
+        eventService.heartbeat();
+        waitFor(() -> stream.getResponse().getContentAsString().contains("event:state"));
+        assertThat(stream.getResponse().getContentAsString()).contains("\"chatEnabled\":false");
+        now.set(START.plusSeconds(5));
+        eventService.heartbeat();
+        waitFor(() -> asyncCompleted(stream));
+        action(game, Action.START, 1, null, 409);
+    }
+
+    private boolean asyncCompleted(MvcResult result) {
+        try {
+            result.getAsyncResult(0);
+            return true;
+        } catch (IllegalStateException pending) {
+            return false;
+        }
+    }
+
+    private void waitFor(Callable<Boolean> condition) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!condition.call() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(condition.call()).isTrue();
+    }
+
+    @Test
+    void persistsWorldCupBracketAndRequiresAWinningVote() throws Exception {
+        String game = data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Cup", "detail",
+                Map.of("mode", "WORLD_CUP", "candidates", List.of("C1", "C2", "C3", "C4", "C5")))), 200)
+                .path("code").asString();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        subscribe(game, guest.code(), 200);
+        String currentMatch = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        var schedule = data(owner(get(managerPath(game) + "/state")), 200).path("schedule");
+        assertThat(schedule.size()).isEqualTo(7);
+        assertThat(schedule).isEqualTo(data(owner(get(managerPath(game) + "/state")), 200).path("schedule"));
+        var first = data(player(get(playerPath(game) + "/state"), guest.code()), 200).path("match");
+        assertThat(first.path("voteNumber").asInt()).isEqualTo(1);
+        assertThat(first.path("voteMatchCount").asInt()).isEqualTo(1);
+        action(game, Action.CLOSE, 2, currentMatch, 409);
+        long version = 2;
+        for (int i = 0; i < 4; i++) {
+            vote(game, guest.code(), currentMatch, "A", 0, UUID.randomUUID().toString(), 200);
+            action(game, Action.CLOSE, version++, currentMatch, 200);
+            if (i < 3) {
+                currentMatch = action(game, Action.NEXT, version++, currentMatch, 200).path("currentMatchCode").asString();
+            }
+        }
+        action(game, Action.COMPLETE, version, currentMatch, 200);
+        var results = data(owner(get(managerPath(game) + "/results")), 200);
+        assertThat(results.path("matches").size()).isEqualTo(7);
+        assertThat(results.path("champion").asString()).startsWith("C");
+    }
+
+    @Test
+    void publishesOpenApiPathsAndVerifyDiscriminator() throws Exception {
+        var openApi = body(execute(get("/v3/api-docs")));
+        assertThat(openApi.path("paths").path(MANAGE + "/{contentCode}/versus/actions")
+                .path("post").path("operationId").asString()).isEqualTo("controlVersusGame");
+        var schemas = openApi.path("components").path("schemas");
+        assertThat(schemas.path("InvitationVerifyResponse").path("discriminator").path("mapping").propertyNames())
+                .containsExactlyInAnyOrder("DRAW", "MESSAGE", "VERSUS");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "LUCKYDROP_VERSUS_TEST_POSTGRES_URL", matches = ".+")
+    void serializesCloseAndVoteInBothOrdersAndRollsBackAForcedFailure() throws Exception {
+        String voteFirst = balance();
+        var firstGuest = invite(voteFirst, "First");
+        var firstMatch = start(voteFirst, firstGuest);
+        var voteFirstWait = lockedRace(voteFirst,
+                () -> vote(voteFirst, firstGuest.code(), firstMatch, "A", 0, UUID.randomUUID().toString(), 200),
+                () -> action(voteFirst, Action.CLOSE, 2, firstMatch, 200));
+        assertThat(voteCount(voteFirst)).isZero();
+        assertThat(data(owner(get(managerPath(voteFirst) + "/main")), 200).path("finalTally").path("aCount").asLong())
+                .isEqualTo(1);
+
+        String closeFirst = balance();
+        var secondGuest = invite(closeFirst, "Second");
+        var secondMatch = start(closeFirst, secondGuest);
+        var closeFirstWait = lockedRace(closeFirst, () -> action(closeFirst, Action.CLOSE, 2, secondMatch, 200),
+                () -> vote(closeFirst, secondGuest.code(), secondMatch, "A", 0, UUID.randomUUID().toString(), 409));
+        assertThat(voteCount(closeFirst)).isZero();
+        assertThat(data(owner(get(managerPath(closeFirst) + "/main")), 200).path("finalTally").path("noResponses").asBoolean())
+                .isTrue();
+
+        String rollback = balance();
+        var thirdGuest = invite(rollback, "Third");
+        var thirdMatch = start(rollback, thirdGuest);
+        vote(rollback, thirdGuest.code(), thirdMatch, "A", 0, UUID.randomUUID().toString(), 200);
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            run(() -> action(rollback, Action.CLOSE, 2, thirdMatch, 200));
+            assertThat(voteCount(rollback)).isZero();
+            throw new IllegalStateException("forced rollback");
+        })).hasMessage("forced rollback");
+        assertThat(voteCount(rollback)).isOne();
+        var recovered = data(player(get(playerPath(rollback) + "/state"), thirdGuest.code()), 200);
+        assertThat(recovered.path("match").path("phase").asString()).isEqualTo("OPEN");
+        assertThat(recovered.path("voteVersion").asLong()).isEqualTo(1);
+        System.out.printf("PostgreSQL wait before release, then total blocked command time: vote-first %s ms, close-first %s ms%n",
+                voteFirstWait, closeFirstWait);
+    }
+
+    private record LockWait(long databaseWait, long commandTime) {
+    }
+
+    private LockWait lockedRace(String contentCode, Callable<?> first, Callable<?> second) throws Exception {
+        var firstCommand = new CountDownLatch(1);
+        var secondConnected = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var backend = new AtomicLong();
+        var elapsed = new AtomicLong();
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var firstResult = executor.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                jdbc.queryForObject("select id from contents where code=? for update", Long.class, contentCode);
+                run(first);
+                firstCommand.countDown();
+                await(release, 30);
+            }));
+            long databaseWait;
+            try {
+                await(firstCommand);
+                var secondResult = executor.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                    backend.set(jdbc.queryForObject("select pg_backend_pid()", Long.class));
+                    long before = System.nanoTime();
+                    secondConnected.countDown();
+                    run(second);
+                    elapsed.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before));
+                    if (status.isRollbackOnly()) {
+                        status.setRollbackOnly();
+                    }
+                }));
+                await(secondConnected);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                do {
+                    if (secondResult.isDone()) {
+                        secondResult.get();
+                        throw new AssertionError("The racing command completed before the first transaction released its lock");
+                    }
+                    databaseWait = jdbc.queryForObject("""
+                            select coalesce(max(extract(epoch from clock_timestamp() - waitstart) * 1000), 0)::bigint
+                            from pg_locks where pid=? and not granted
+                            """, Long.class, backend.get());
+                    if (databaseWait >= 150) {
+                        break;
+                    }
+                    Thread.sleep(15);
+                } while (System.nanoTime() < deadline);
+                assertThat(databaseWait).isGreaterThanOrEqualTo(150);
+                release.countDown();
+                firstResult.get(5, TimeUnit.SECONDS);
+                secondResult.get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            assertThat(elapsed.get()).isGreaterThanOrEqualTo(databaseWait);
+            return new LockWait(databaseWait, elapsed.get());
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        await(latch, 5);
+    }
+
+    private static void await(CountDownLatch latch, int seconds) {
+        try {
+            assertThat(latch.await(seconds, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static void run(Callable<?> call) {
+        try {
+            call.call();
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private String balance() throws Exception {
+        return data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Balance",
+                "detail", Map.of("mode", "BALANCE", "questions",
+                List.of(Map.of("question", "Which?", "a", "Left", "b", "Right"))))), 200).path("code").asString();
+    }
+
+    private String start(String game, Invitation guest) throws Exception {
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        subscribe(game, guest.code(), 200);
+        return action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+    }
+
+    private record Invitation(String code, long id) {
+        @Override
+        public String toString() {
+            return "Invitation[id=" + id + "]";
+        }
+    }
+
+    private Invitation invite(String game, String name) throws Exception {
+        String code = freshCode();
+        var response = data(owner(post(MANAGE + "/" + game + "/invitation-codes"),
+                Map.of("code", code, "name", name, "allowedDrawCount", 1)), 200);
+        return new Invitation(code, response.path("id").asLong());
+    }
+
+    private void updateInvitation(String game, Invitation invitation, String name, boolean active) throws Exception {
+        data(owner(put(MANAGE + "/" + game + "/invitation-codes/" + invitation.id()),
+                Map.of("name", name, "active", active)), 200);
+    }
+
+    private JsonNode verify(String game, String code) throws Exception {
+        return data(json(post(PUBLIC + "/" + game + "/verify"), Map.of("invitationCode", code)), 200);
+    }
+
+    private MvcResult subscribe(String game, String code, int status) throws Exception {
+        var result = execute(player(get(playerPath(game) + "/events").accept(MediaType.TEXT_EVENT_STREAM), code));
+        assertThat(result.getResponse().getStatus()).isEqualTo(status);
+        if (status == 200) {
+            assertThat(result.getRequest().isAsyncStarted()).isTrue();
+            streams.add(result.getRequest().getAsyncContext());
+        }
+        return result;
+    }
+
+    private JsonNode action(String game, Action action, long version, String match, int status) throws Exception {
+        var request = mapper.createObjectNode().put("action", action.name()).put("expectedControlVersion", version);
+        if (match != null) {
+            request.put("matchCode", match);
+        }
+        return data(owner(post(managerPath(game) + "/actions"), request), status);
+    }
+
+    private JsonNode vote(String game, String guest, String match, String side, long version, String request, int status)
+            throws Exception {
+        var body = mapper.createObjectNode().put("expectedVoteVersion", version).put("requestId", request);
+        if (side == null) {
+            body.putNull("side");
+        } else {
+            body.put("side", side);
+        }
+        return data(player(json(put(playerPath(game) + "/matches/" + match + "/vote"), body), guest), status);
+    }
+
+    private JsonNode chat(String game, String guest, String match, String request, int status) throws Exception {
+        return data(player(json(post(playerPath(game) + "/matches/" + match + "/chats"),
+                Map.of("requestId", request, "body", "Hello")), guest), status);
+    }
+
+    private String managerPath(String game) {
+        return MANAGE + "/" + game + "/versus";
+    }
+
+    private String playerPath(String game) {
+        return PUBLIC + "/" + game + "/versus";
+    }
+
+    private String freshCode() {
+        return UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private String identityToken() {
+        UUID subject = UUID.randomUUID();
+        String credential = UUID.randomUUID().toString();
+        if (PG_URL != null) {
+            jdbc.update("insert into auth.users (id) values (?)", subject);
+        }
+        when(decoder.decode(credential)).thenReturn(Jwt.withTokenValue(credential).header("alg", "ES256")
+                .subject(subject.toString()).build());
+        return credential;
+    }
+
+    private MockHttpServletRequestBuilder owner(MockHttpServletRequestBuilder request) {
+        return request.header("Authorization", "Bearer " + token);
+    }
+
+    private MockHttpServletRequestBuilder owner(MockHttpServletRequestBuilder request, Object content) {
+        return owner(json(request, content));
+    }
+
+    private MockHttpServletRequestBuilder player(MockHttpServletRequestBuilder request, String guest) {
+        return request.header(HEADER, guest);
+    }
+
+    private MockHttpServletRequestBuilder json(MockHttpServletRequestBuilder request, Object content) {
+        return request.contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(content));
+    }
+
+    private MvcResult execute(MockHttpServletRequestBuilder request) throws Exception {
+        return mvc.perform(request).andReturn();
+    }
+
+    private JsonNode data(MockHttpServletRequestBuilder request, int status) throws Exception {
+        var result = execute(request);
+        assertThat(result.getResponse().getStatus()).as("%s %s (%s)", result.getRequest().getMethod(),
+                result.getRequest().getRequestURI(), body(result).path("errorCode").asString()).isEqualTo(status);
+        return body(result).path("data");
+    }
+
+    private JsonNode body(MvcResult result) throws Exception {
+        return mapper.readTree(result.getResponse().getContentAsString());
+    }
+
+    private long voteCount(String code) {
+        return countFor(code, "versus_votes");
+    }
+
+    private long countFor(String code, String table) {
+        return jdbc.queryForObject("select count(*) from " + table + " v join contents c on c.id=v.content_id where c.code=?",
+                Long.class, code);
+    }
+}

@@ -126,7 +126,7 @@ public class InvitationCode {
         if (!active) {
             throw new DrawEventException(ErrorCode.CODE_INACTIVE);
         }
-        if (expiresAt != null && (now.isAfter(expiresAt) || (content.isMessage() && now.isEqual(expiresAt)))) {
+        if (expiresAt != null && (now.isAfter(expiresAt) || ((content.isMessage() || content.isVersus()) && now.isEqual(expiresAt)))) {
             throw new DrawEventException(ErrorCode.CODE_EXPIRED);
         }
     }

@@ -26,12 +26,13 @@ public class ManagerContentService {
 
     private final ContentRepository contentRepository;
     private final CurrentUserService currentUserService;
+    private final VersusCommandService versusCommands;
 
     @Transactional
     public ManagerContentResponse create(ManagerContentCreateRequest request) {
         ContentType type = request.getType();
         User user = currentUserService.getCurrentUserEntity();
-        if (type != ContentType.DRAW && type != ContentType.MESSAGE) {
+        if (type != ContentType.DRAW && type != ContentType.MESSAGE && type != ContentType.VERSUS) {
             throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
         }
         validatePeriod(request.getStartAt(), request.getEndAt());
@@ -40,13 +41,17 @@ public class ManagerContentService {
                 generateUniqueCode(),
                 type,
                 user,
-                request.getTitle(),
+                type == ContentType.VERSUS ? VersusCommandService.title(request.getTitle()) : request.getTitle(),
                 request.getDescription(),
                 request.getStartAt(),
                 request.getEndAt()
         );
 
-        return new ManagerContentResponse(contentRepository.save(content));
+        contentRepository.save(content);
+        if (content.isVersus()) {
+            versusCommands.createConfiguration(content, request.getDetail());
+        }
+        return new ManagerContentResponse(content);
     }
 
     @Transactional(readOnly = true)
@@ -64,11 +69,15 @@ public class ManagerContentService {
                 .orElseGet(List::of);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = VersusDeadlineException.class)
     public ManagerContentResponse update(String contentCode, ManagerContentUpdateRequest request) {
         Content content = getOwnedUpdatableContent(contentCode);
         validatePeriod(request.getStartAt(), request.getEndAt());
-        content.update(request.getTitle(), request.getDescription(), request.getStartAt(), request.getEndAt());
+        String title = content.isVersus() ? VersusCommandService.title(request.getTitle()) : request.getTitle();
+        if (content.isVersus()) {
+            versusCommands.requireEditableContent(content);
+        }
+        content.update(title, request.getDescription(), request.getStartAt(), request.getEndAt());
 
         return new ManagerContentResponse(content);
     }
@@ -76,6 +85,9 @@ public class ManagerContentService {
     @Transactional
     public ManagerContentDeleteResponse delete(String contentCode) {
         Content content = getOwnedUpdatableContent(contentCode);
+        if (content.isVersus()) {
+            versusCommands.contentDeleted(content);
+        }
         content.delete();
         return new ManagerContentDeleteResponse(content.getCode());
     }
