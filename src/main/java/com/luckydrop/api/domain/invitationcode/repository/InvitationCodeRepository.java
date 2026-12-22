@@ -21,17 +21,13 @@ public interface InvitationCodeRepository extends JpaRepository<InvitationCode, 
             """)
     List<InvitationCode> findAllByContentId(@Param("contentId") Long contentId);
 
-    @Query("""
-            SELECT ic
-            FROM InvitationCode ic
-            JOIN FETCH ic.content c
-            LEFT JOIN FETCH c.user
-            WHERE ic.id = :invitationCodeId
-              AND ic.deletedAt IS NULL
-            """)
-    Optional<InvitationCode> findByIdWithContentAndUser(@Param("invitationCodeId") Long invitationCodeId);
+    Optional<InvitationCode> findByContentIdAndId(Long contentId, Long id);
 
-    boolean existsByContentIdAndCodeAndDeletedAtIsNull(Long contentId, String code);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT ic FROM InvitationCode ic WHERE ic.content.id = :contentId AND ic.id = :id")
+    Optional<InvitationCode> findByContentIdAndIdForUpdate(@Param("contentId") Long contentId, @Param("id") Long id);
+
+    Optional<InvitationCode> findByContentIdAndCode(Long contentId, String code);
 
     @Query("""
             SELECT ic

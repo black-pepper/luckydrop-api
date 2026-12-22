@@ -45,6 +45,11 @@ abstract class BaseSecurityConfig {
             SecurityProperties securityProperties
     ) {
         auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll();
+        auth.requestMatchers(HttpMethod.GET, "/api/contents/{contentCode}",
+                "/api/contents/{contentCode}/draw/results", "/api/contents/{contentCode}/draw/rewards").permitAll();
+        auth.requestMatchers(HttpMethod.POST, "/api/contents/{contentCode}/verify",
+                "/api/contents/{contentCode}/draw/execute", "/api/contents/{contentCode}/message",
+                "/api/contents/{contentCode}/message/reset").permitAll();
         auth.requestMatchers(securityProperties.getPublicPaths().toArray(String[]::new)).permitAll();
     }
 

@@ -1,5 +1,6 @@
 package com.luckydrop.api.domain.drawresult.dto;
 
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -30,7 +31,7 @@ public class ManagerDrawResultSearchCondition {
     @Schema(description = "상품 지급 여부", example = "false")
     private Boolean delivered;
 
-    @Schema(description = "콘텐츠 내부에서만 유니크한 초대 코드(정확 일치)", example = "INVITE-001")
+    @Schema(description = "정확 일치. " + InvitationCode.CODE_FORMAT, example = "INVITE-001")
     private String invitationCode;
 
     @Schema(description = "보상 이름(부분 일치)", example = "경품")

@@ -2,6 +2,7 @@ package com.luckydrop.api.domain.invitationcode.entity;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.FieldValidationException;
 import com.luckydrop.api.domain.content.entity.Content;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -20,16 +21,24 @@ import org.hibernate.annotations.SQLRestriction;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.OffsetDateTime;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 @Entity
 @Table(
         name = "invitation_codes",
-        uniqueConstraints = @UniqueConstraint(name = "invitation_codes_content_id_code_key", columnNames = {"content_id", "code"})
+        uniqueConstraints = {
+                @UniqueConstraint(name = "invitation_codes_content_id_code_key", columnNames = {"content_id", "code"}),
+                @UniqueConstraint(name = "invitation_codes_id_content_id_key", columnNames = {"id", "content_id"})
+        }
 )
 @Getter
 @NoArgsConstructor
 @SQLRestriction("deleted_at IS NULL")
 public class InvitationCode {
+
+    public static final String CODE_FORMAT = "앞뒤 공백 제거 후 영문, 숫자, 밑줄, 하이픈 1~100자. 영문은 대문자로 정규화한다.";
+    private static final Pattern CODE_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,100}");
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -88,6 +97,23 @@ public class InvitationCode {
         this.active = active;
     }
 
+    public static String normalizeCode(String code) {
+        return normalizeCode(code, "invitationCode");
+    }
+
+    public static String normalizeCode(String code, String field) {
+        String stripped = code == null ? "" : code.strip();
+        if (!CODE_PATTERN.matcher(stripped).matches()) {
+            throw new FieldValidationException(field, CODE_FORMAT);
+        }
+        return stripped.toUpperCase(Locale.ROOT);
+    }
+
+    public void resetUse() {
+        usedDrawCount = 0;
+        lastUsedAt = null;
+    }
+
     public void delete() {
         this.deletedAt = OffsetDateTime.now();
     }
@@ -96,8 +122,13 @@ public class InvitationCode {
         return deletedAt != null;
     }
 
-    public boolean isExpired() {
-        return expiresAt != null && OffsetDateTime.now().isAfter(expiresAt);
+    public void requireUsableAt(OffsetDateTime now) {
+        if (!active) {
+            throw new DrawEventException(ErrorCode.CODE_INACTIVE);
+        }
+        if (expiresAt != null && (now.isAfter(expiresAt) || (content.isMessage() && now.isEqual(expiresAt)))) {
+            throw new DrawEventException(ErrorCode.CODE_EXPIRED);
+        }
     }
 
     public int getRemainingCount() {
@@ -109,10 +140,14 @@ public class InvitationCode {
     }
 
     public void use() {
+        use(OffsetDateTime.now());
+    }
+
+    public void use(OffsetDateTime now) {
         if (hasNoRemaining()) {
             throw new DrawEventException(ErrorCode.INVITATION_CODE_USAGE_EXCEEDED);
         }
         this.usedDrawCount++;
-        this.lastUsedAt = OffsetDateTime.now();
+        this.lastUsedAt = now;
     }
 }

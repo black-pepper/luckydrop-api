@@ -8,13 +8,14 @@ import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.reward.entity.Reward;
 import com.luckydrop.api.domain.reward.repository.RewardRepository;
 import com.luckydrop.api.domain.user.entity.User;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
@@ -31,8 +32,12 @@ class DrawAvailabilityServiceTest {
     @Mock
     private DrawResultRepository drawResultRepository;
 
-    @InjectMocks
     private DrawAvailabilityService drawAvailabilityService;
+
+    @BeforeEach
+    void setUp() {
+        drawAvailabilityService = new DrawAvailabilityService(rewardRepository, drawResultRepository, Clock.systemUTC());
+    }
 
     @Test
     void returnsContentNotStartedWhenContentHasNotStarted() {

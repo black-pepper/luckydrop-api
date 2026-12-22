@@ -1,9 +1,6 @@
 package com.luckydrop.api.service;
 
-import com.luckydrop.api.common.exception.DrawEventException;
-import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
-import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import com.luckydrop.api.domain.drawresult.dto.DrawResultResponse;
 import com.luckydrop.api.domain.drawresult.repository.DrawResultRepository;
 import lombok.RequiredArgsConstructor;
@@ -17,12 +14,11 @@ import java.util.List;
 public class ResultService {
 
     private final DrawResultRepository drawResultRepository;
-    private final InvitationCodeRepository invitationCodeRepository;
+    private final ParticipantInvitationService participantInvitationService;
 
     @Transactional(readOnly = true)
     public List<DrawResultResponse> getResultsByCode(String contentCode, String invitationCode) {
-        InvitationCode code = invitationCodeRepository.findByContentCodeAndCodeWithContent(contentCode, invitationCode)
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
+        InvitationCode code = participantInvitationService.getDrawInvitation(contentCode, invitationCode);
 
         return drawResultRepository.findByDrawCodeIdOrderByDrawnAtDesc(code.getId())
                 .stream()

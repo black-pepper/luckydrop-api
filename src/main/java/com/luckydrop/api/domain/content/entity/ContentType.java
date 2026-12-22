@@ -6,7 +6,8 @@ import lombok.Getter;
 @Getter
 public enum ContentType {
     DRAW,
-    QUIZ;
+    QUIZ,
+    MESSAGE;
 
     @JsonCreator
     public static ContentType from(String value) {

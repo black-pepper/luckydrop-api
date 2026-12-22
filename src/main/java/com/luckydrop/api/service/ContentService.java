@@ -4,16 +4,38 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
+import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
+import com.luckydrop.api.domain.message.entity.SubmissionStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.util.function.Consumer;
 
 @Service
 @RequiredArgsConstructor
 public class ContentService {
 
     private final ContentRepository contentRepository;
+    private final Clock clock;
+    private final CodeService codeService;
+    private final ParticipantMessageService participantMessageService;
+
+    public InvitationVerifyResponse verifyInvitation(
+            String contentCode, String invitationCode, Consumer<String> checkInvitationBudget) {
+        var type = contentRepository.findActiveTypeByCode(contentCode);
+        checkInvitationBudget.accept(invitationCode);
+        if (type.isEmpty()) {
+            throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
+        }
+        return type.get() == ContentType.MESSAGE
+                ? new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode))
+                : new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
+    }
 
     @Transactional(readOnly = true)
     public ParticipantContentDetailResponse getDetail(String contentCode) {
@@ -24,6 +46,7 @@ public class ContentService {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
 
-        return new ParticipantContentDetailResponse(content);
+        return new ParticipantContentDetailResponse(content, content.isMessage()
+                ? SubmissionStatus.at(content, OffsetDateTime.now(clock)) : null);
     }
 }

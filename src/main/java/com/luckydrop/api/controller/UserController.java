@@ -5,6 +5,7 @@ import com.luckydrop.api.domain.user.dto.UserInfo;
 import com.luckydrop.api.domain.user.dto.UserRequest;
 import com.luckydrop.api.service.CurrentUserService;
 import com.luckydrop.api.service.UserWithdrawalService;
+import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -24,11 +25,13 @@ public class UserController {
     private final UserWithdrawalService userWithdrawalService;
 
     @GetMapping("/user")
+    @Operation(operationId = "getCurrentUser", summary = "현재 사용자 조회")
     public ResponseEntity<ApiResponse<UserInfo>> getCurrentUser() {
-        return ResponseEntity.ok(ApiResponse.ok(UserInfo.from(currentUserService.getCurrentUserEntity())));
+        return ResponseEntity.ok(ApiResponse.ok(currentUserService.getCurrentUserInfo()));
     }
 
     @PutMapping("/user")
+    @Operation(operationId = "updateCurrentUser", summary = "현재 사용자 정보 수정")
     public ResponseEntity<ApiResponse<UserInfo>> updateCurrentUser(@RequestBody @Valid UserRequest request) {
         UserInfo userInfo = UserInfo.from(currentUserService.updateCurrentUserEntity(request));
         return ResponseEntity.ok(ApiResponse.ok(userInfo));

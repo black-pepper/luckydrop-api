@@ -47,6 +47,23 @@ class DrawRateLimitServiceTest {
     }
 
     @Test
+    void contentLookupBudgetRejectsExhaustedCommonBucketsWithoutCharging() {
+        SecurityProperties properties = createSecurityProperties();
+        properties.getDrawRateLimit().setIpPerMinute(2);
+        properties.getDrawRateLimit().setIpContentPerMinute(1);
+        DrawRateLimitService service = createService(properties);
+        var request = request("10.0.0.1");
+
+        service.checkContentLookupBudget(request, "CONTENT-001");
+        service.checkInvitationCodeRequest(request, "CONTENT-001", "INVITE-001");
+        assertRateLimitExceeded(() -> service.checkContentLookupBudget(request, "CONTENT-001"));
+
+        service.checkContentLookupBudget(request, "CONTENT-002");
+        service.checkInvitationCodeRequest(request, "CONTENT-002", "INVITE-002");
+        assertRateLimitExceeded(() -> service.checkContentLookupBudget(request, "CONTENT-003"));
+    }
+
+    @Test
     void throwsWhenIpContentInvitationLimitIsExceeded() {
         SecurityProperties properties = createSecurityProperties();
         properties.getDrawRateLimit().setIpPerMinute(100);

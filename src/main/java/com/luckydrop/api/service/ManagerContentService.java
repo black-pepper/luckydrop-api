@@ -31,6 +31,9 @@ public class ManagerContentService {
     public ManagerContentResponse create(ManagerContentCreateRequest request) {
         ContentType type = request.getType();
         User user = currentUserService.getCurrentUserEntity();
+        if (type != ContentType.DRAW && type != ContentType.MESSAGE) {
+            throw new DrawEventException(ErrorCode.CONTENT_TYPE_INVALID);
+        }
         validatePeriod(request.getStartAt(), request.getEndAt());
 
         Content content = new Content(
@@ -53,23 +56,19 @@ public class ManagerContentService {
 
     @Transactional(readOnly = true)
     public List<ManagerContentResponse> getContents() {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
-
-        return contentRepository.findAllActiveByUserIdWithUser(currentUserId)
-                .stream()
-                .map(ManagerContentResponse::new)
-                .toList();
+        return currentUserService.findCurrentUserEntity()
+                .map(user -> contentRepository.findAllActiveByUserIdWithUser(user.getId())
+                        .stream()
+                        .map(ManagerContentResponse::new)
+                        .toList())
+                .orElseGet(List::of);
     }
 
     @Transactional
     public ManagerContentResponse update(String contentCode, ManagerContentUpdateRequest request) {
         Content content = getOwnedUpdatableContent(contentCode);
-        ContentType type = request.getType();
-        User user = currentUserService.getCurrentUserEntity();
         validatePeriod(request.getStartAt(), request.getEndAt());
-
-        content.update(type, user, request.getTitle(), request.getDescription(),
-                request.getStartAt(), request.getEndAt());
+        content.update(request.getTitle(), request.getDescription(), request.getStartAt(), request.getEndAt());
 
         return new ManagerContentResponse(content);
     }
@@ -85,17 +84,17 @@ public class ManagerContentService {
         Content content = contentRepository.findByCodeWithUser(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
 
-        if (content.isDeleted() || !isOwnedByCurrentUser(content)) {
+        if (content.isDeleted() || !currentUserService.isContentOwner(content)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
         return content;
     }
 
     private Content getOwnedUpdatableContent(String contentCode) {
-        Content content = contentRepository.findByCodeWithUser(contentCode)
+        Content content = contentRepository.findByCodeForUpdate(contentCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
 
-        if (!isOwnedByCurrentUser(content)) {
+        if (!currentUserService.isContentOwner(content)) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
         if (content.isDeleted()) {
@@ -104,14 +103,10 @@ public class ManagerContentService {
         return content;
     }
 
-    private boolean isOwnedByCurrentUser(Content content) {
-        User currentUser = currentUserService.getCurrentUserEntity();
-        return content.getUser() != null && content.getUser().getId().equals(currentUser.getId());
-    }
-
     private void validatePeriod(OffsetDateTime startAt, OffsetDateTime endAt) {
-        if (startAt != null && endAt != null && startAt.isAfter(endAt)) {
-            throw new DrawEventException(ErrorCode.CONTENT_PERIOD_INVALID);
+        if (startAt != null && endAt != null && !startAt.isBefore(endAt)) {
+            throw new DrawEventException(ErrorCode.CONTENT_PERIOD_INVALID,
+                    "endAt", ErrorCode.CONTENT_PERIOD_INVALID.getMessage());
         }
     }
 

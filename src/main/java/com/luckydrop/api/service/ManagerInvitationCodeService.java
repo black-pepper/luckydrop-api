@@ -2,9 +2,9 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.common.exception.FieldValidationException;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
-import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeBatchCreateItem;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeBatchCreateRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeCreateRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeResponse;
@@ -12,13 +12,18 @@ import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeUpdateRequest;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -27,6 +32,7 @@ public class ManagerInvitationCodeService {
     private final InvitationCodeRepository invitationCodeRepository;
     private final ContentRepository contentRepository;
     private final CurrentUserService currentUserService;
+    private final Clock clock;
 
     @Transactional(readOnly = true)
     public List<InvitationCodeResponse> getInvitationCodesByContent(String contentCode) {
@@ -38,127 +44,139 @@ public class ManagerInvitationCodeService {
     }
 
     @Transactional(readOnly = true)
-    public InvitationCodeResponse getInvitationCode(Long invitationCodeId) {
-        return new InvitationCodeResponse(getOwnedInvitationCode(invitationCodeId));
+    public InvitationCodeResponse getInvitationCode(String contentCode, Long invitationCodeId) {
+        return new InvitationCodeResponse(getScopedInvitation(getOwnedContent(contentCode), invitationCodeId));
     }
 
     @Transactional
-    public InvitationCodeResponse createInvitationCode(InvitationCodeCreateRequest request) {
-        Content content = getOwnedContent(request.getContentCode());
-        if (invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(content.getId(), request.getCode())) {
-            throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+    public InvitationCodeResponse createInvitationCode(String contentCode, InvitationCodeCreateRequest request) {
+        Content content = getOwnedContent(contentCode);
+        String code = InvitationCode.normalizeCode(request.getCode(), "code");
+        InvitationCode invitation = buildInvitationCode(content, code, request.getName(),
+                request.getAllowedDrawCount(), request.getExpiresAt(), OffsetDateTime.now(clock));
+        insertInvitations(List.of(invitation));
+        return new InvitationCodeResponse(invitation);
+    }
+
+    @Transactional
+    public List<InvitationCodeResponse> createInvitationCodes(String contentCode, InvitationCodeBatchCreateRequest request) {
+        Content content = getOwnedContent(contentCode);
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        Set<String> batchCodes = new HashSet<>();
+        List<InvitationCode> invitations = new ArrayList<>();
+        var items = request.getInvitationCodes();
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            String code = InvitationCode.normalizeCode(item.getCode(), "invitationCodes[" + i + "].code");
+            InvitationCode invitation = buildInvitationCode(content, code, item.getName(),
+                    item.getAllowedDrawCount(), item.getExpiresAt(), now);
+            if (!batchCodes.add(code)) {
+                throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+            }
+            invitations.add(invitation);
         }
-        InvitationCode invitationCode = buildInvitationCode(
-                request.getCode(),
-                request.getName(),
-                request.getAllowedDrawCount(),
-                request.getExpiresAt(),
-                content
-        );
-        return new InvitationCodeResponse(invitationCodeRepository.save(invitationCode));
-    }
 
-    @Transactional
-    public List<InvitationCodeResponse> createInvitationCodes(InvitationCodeBatchCreateRequest request) {
-        Content content = getOwnedContent(request.getContentCode());
-        validateDuplicateCodes(request.getInvitationCodes(), content.getId());
-
-        List<InvitationCode> invitationCodes = request.getInvitationCodes().stream()
-                .map(item -> buildInvitationCode(
-                        item.getCode(),
-                        item.getName(),
-                        item.getAllowedDrawCount(),
-                        item.getExpiresAt(),
-                        content
-                ))
+        // Acquire unique-index entries in the same order across batches, preserving response order.
+        List<InvitationCode> insertOrder = invitations.stream()
+                .sorted(Comparator.comparing(InvitationCode::getCode))
                 .toList();
-
-        return invitationCodeRepository.saveAll(invitationCodes).stream()
-                .map(InvitationCodeResponse::new)
-                .toList();
+        insertInvitations(insertOrder);
+        return invitations.stream().map(InvitationCodeResponse::new).toList();
     }
 
-    @Transactional
-    public InvitationCodeResponse updateInvitationCode(Long invitationCodeId, InvitationCodeUpdateRequest request) {
-        InvitationCode invitationCode = getOwnedInvitationCode(invitationCodeId);
-        invitationCode.update(
-                request.getName(),
-                request.getAllowedDrawCount(),
-                request.getExpiresAt(),
-                request.getActive()
-        );
-        return new InvitationCodeResponse(invitationCode);
-    }
-
-    @Transactional
-    public void deleteInvitationCode(Long invitationCodeId) {
-        InvitationCode invitationCode = getOwnedInvitationCode(invitationCodeId);
-        invitationCode.delete();
-    }
-
-    private void validateDuplicateCodes(List<InvitationCodeBatchCreateItem> items, Long contentId) {
-        Set<String> codes = items.stream()
-                .map(InvitationCodeBatchCreateItem::getCode)
-                .collect(Collectors.toSet());
-        if (codes.size() != items.size()) {
-            throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
-        }
-
-        boolean hasExistingCode = items.stream()
-                .map(InvitationCodeBatchCreateItem::getCode)
-                .anyMatch(code -> invitationCodeRepository.existsByContentIdAndCodeAndDeletedAtIsNull(contentId, code));
-        if (hasExistingCode) {
-            throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+    private void insertInvitations(List<InvitationCode> invitations) {
+        try {
+            invitationCodeRepository.saveAllAndFlush(invitations);
+        } catch (DataIntegrityViolationException e) {
+            for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                if (cause instanceof ConstraintViolationException violation
+                        && "23505".equals(violation.getSQLState())
+                        && "invitation_codes_content_id_code_key".equals(violation.getConstraintName())) {
+                    throw new DrawEventException(ErrorCode.DRAW_CODE_DUPLICATE);
+                }
+            }
+            throw e;
         }
     }
 
-    private InvitationCode buildInvitationCode(
-            String code,
-            String name,
-            int allowedDrawCount,
-            OffsetDateTime expiresAt,
-            Content content
-    ) {
-        return new InvitationCode(
-                code,
-                name,
-                content,
-                allowedDrawCount,
-                expiresAt
-        );
+    @Transactional
+    public InvitationCodeResponse updateInvitationCode(
+            String contentCode, Long invitationCodeId, InvitationCodeUpdateRequest request) {
+        InvitationCode invitation = getOwnedInvitationForUpdate(contentCode, invitationCodeId);
+        int count = allowedCount(invitation.getContent(), request.getAllowedDrawCount(), false);
+        if (count < invitation.getUsedDrawCount()) {
+            throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수는 이미 사용한 횟수 이상이어야 합니다.");
+        }
+        validateExpiration(request.getExpiresAt(), invitation.getExpiresAt(), OffsetDateTime.now(clock));
+        invitation.update(request.getName(), count, request.getExpiresAt(), request.getActive());
+        return new InvitationCodeResponse(invitation);
+    }
+
+    @Transactional
+    public void deleteInvitationCode(String contentCode, Long invitationCodeId) {
+        getOwnedInvitationForUpdate(contentCode, invitationCodeId).delete();
+    }
+
+    private int allowedCount(Content content, Integer count, boolean creating) {
+        if (content.isMessage()) {
+            return 1;
+        }
+        content.requireRewardType();
+        if (count == null) {
+            if (!creating) {
+                throw new DrawEventException(ErrorCode.INVITATION_CODE_ALLOWED_COUNT_REQUIRED,
+                        "allowedDrawCount", ErrorCode.INVITATION_CODE_ALLOWED_COUNT_REQUIRED.getMessage());
+            }
+            throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수를 입력해 주세요.");
+        }
+        if (count < 0) {
+            throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수는 0 이상이어야 합니다.");
+        }
+        return count;
+    }
+
+    private void validateExpiration(OffsetDateTime expiresAt, OffsetDateTime previous, OffsetDateTime now) {
+        if (expiresAt != null && (previous == null || !expiresAt.isEqual(previous)) && !expiresAt.isAfter(now)) {
+            throw new FieldValidationException("expiresAt", "만료 시각은 현재 시각보다 늦어야 합니다.");
+        }
+    }
+
+    private InvitationCode buildInvitationCode(Content content, String code, String name, Integer count,
+                                               OffsetDateTime expiresAt, OffsetDateTime now) {
+        int allowedCount = allowedCount(content, count, true);
+        validateExpiration(expiresAt, null, now);
+        return new InvitationCode(code, name, content, allowedCount, expiresAt);
     }
 
     private Content getOwnedContent(String contentCode) {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
-        return contentRepository.findByCodeWithUser(contentCode)
-                .map(content -> {
-                    if (content.isDeleted()) {
-                        throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
-                    }
-                    if (content.getUser() == null || !content.getUser().getId().equals(currentUserId)) {
-                        throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
-                    }
-                    return content;
-                })
-                .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
+        return validateOwner(contentRepository.findByCodeWithUser(contentCode)
+                .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND)));
     }
 
-    private InvitationCode getOwnedInvitationCode(Long invitationCodeId) {
-        Long currentUserId = currentUserService.getCurrentUserEntity().getId();
-        return invitationCodeRepository.findByIdWithContentAndUser(invitationCodeId)
-                .map(invitationCode -> {
-                    if (invitationCode.isDeleted()) {
-                        throw new DrawEventException(ErrorCode.DRAW_CODE_NOT_FOUND);
-                    }
-                    if (invitationCode.getContent() == null || invitationCode.getContent().isDeleted()) {
-                        throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
-                    }
-                    if (invitationCode.getContent().getUser() == null
-                            || !invitationCode.getContent().getUser().getId().equals(currentUserId)) {
-                        throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
-                    }
-                    return invitationCode;
-                })
+    private InvitationCode getOwnedInvitationForUpdate(String contentCode, Long invitationCodeId) {
+        Content content = getOwnedContent(contentCode);
+        if (content.isMessage()) {
+            // Message writes share the content lock and load the invitation after acquiring it.
+            Content lockedContent = contentRepository.findByCodeForUpdate(contentCode)
+                    .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND));
+            return getScopedInvitation(lockedContent, invitationCodeId);
+        }
+        return invitationCodeRepository.findByContentIdAndIdForUpdate(content.getId(), invitationCodeId)
+                .orElseThrow(() -> new DrawEventException(ErrorCode.DRAW_CODE_NOT_FOUND));
+    }
+
+    private Content validateOwner(Content content) {
+        if (content.isDeleted()) {
+            throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
+        }
+        if (!currentUserService.isContentOwner(content)) {
+            throw new DrawEventException(ErrorCode.FORBIDDEN_CONTENT_ACCESS);
+        }
+        return content;
+    }
+
+    private InvitationCode getScopedInvitation(Content content, Long invitationCodeId) {
+        return invitationCodeRepository.findByContentIdAndId(content.getId(), invitationCodeId)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.DRAW_CODE_NOT_FOUND));
     }
 }

@@ -1,9 +1,8 @@
 package com.luckydrop.api.domain.invitationcode.dto;
 
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.PositiveOrZero;
-import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
@@ -13,17 +12,14 @@ import java.time.OffsetDateTime;
 @NoArgsConstructor
 public class InvitationCodeCreateRequest {
 
-    @NotBlank(message = "콘텐츠 코드를 입력해 주세요.")
-    private String contentCode;
-
     @NotBlank(message = "초대 코드를 입력해 주세요.")
-    @Size(max = 100, message = "초대 코드는 100자 이하여야 합니다.")
+    @Schema(description = InvitationCode.CODE_FORMAT)
     private String code;
 
+    @NotBlank(message = "초대 이름을 입력해 주세요.")
     private String name;
 
-    @NotNull(message = "허용 추첨 횟수를 입력해 주세요.")
-    @PositiveOrZero(message = "허용 추첨 횟수는 0 이상이어야 합니다.")
+    @Schema(description = "MESSAGE는 생략 가능하며 입력값을 무시하고 1로 저장한다. DRAW는 필수이며 0 이상이어야 한다.")
     private Integer allowedDrawCount;
 
     private OffsetDateTime expiresAt;

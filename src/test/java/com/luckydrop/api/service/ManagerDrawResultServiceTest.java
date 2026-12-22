@@ -55,8 +55,8 @@ class ManagerDrawResultServiceTest {
         ManagerDrawResultSearchCondition condition = new ManagerDrawResultSearchCondition();
         PageRequest pageable = PageRequest.of(0, 20);
 
-        when(currentUserService.getCurrentUserEntity()).thenReturn(owner);
         when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(content));
+        when(currentUserService.isContentOwner(content)).thenReturn(true);
         when(drawResultRepository.searchManagerDrawResults("CONTENT-001", condition, pageable))
                 .thenReturn(new PageImpl<>(List.of(drawResult), pageable, 1));
 
@@ -78,8 +78,8 @@ class ManagerDrawResultServiceTest {
         ManagerDrawResultSearchCondition condition = new ManagerDrawResultSearchCondition();
         PageRequest pageable = PageRequest.of(0, 20);
 
-        when(currentUserService.getCurrentUserEntity()).thenReturn(currentUser);
         when(contentRepository.findByCodeWithUser("CONTENT-002")).thenReturn(Optional.of(otherContent));
+        when(currentUserService.isContentOwner(otherContent)).thenReturn(false);
 
         assertThatThrownBy(() -> managerDrawResultService.getManagerDrawResults("CONTENT-002", condition, pageable))
                 .isInstanceOf(DrawEventException.class)
@@ -96,22 +96,27 @@ class ManagerDrawResultServiceTest {
         DrawResultDeliveryUpdateRequest request = new DrawResultDeliveryUpdateRequest();
         ReflectionTestUtils.setField(request, "delivered", true);
 
-        when(currentUserService.getCurrentUserEntity()).thenReturn(owner);
-        when(drawResultRepository.findById(10L)).thenReturn(Optional.of(drawResult));
+        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(content));
+        when(currentUserService.isContentOwner(content)).thenReturn(true);
+        when(drawResultRepository.findByContentIdAndId(1L, 10L)).thenReturn(Optional.of(drawResult));
 
-        ManagerDrawResultResponse response = managerDrawResultService.updateDeliveryStatus(10L, request);
+        ManagerDrawResultResponse response = managerDrawResultService.updateDeliveryStatus("CONTENT-001", 10L, request);
 
         assertThat(response.isDelivered()).isTrue();
     }
 
     @Test
     void 존재하지_않는_추첨_결과_수정_시_예외가_발생한다() {
-        when(drawResultRepository.findById(999L)).thenReturn(Optional.empty());
+        User owner = createUser(1L);
+        Content content = createContent("CONTENT-001", owner);
+        when(contentRepository.findByCodeForUpdate("CONTENT-001")).thenReturn(Optional.of(content));
+        when(currentUserService.isContentOwner(content)).thenReturn(true);
+        when(drawResultRepository.findByContentIdAndId(1L, 999L)).thenReturn(Optional.empty());
 
         DrawResultDeliveryUpdateRequest request = new DrawResultDeliveryUpdateRequest();
         ReflectionTestUtils.setField(request, "delivered", true);
 
-        assertThatThrownBy(() -> managerDrawResultService.updateDeliveryStatus(999L, request))
+        assertThatThrownBy(() -> managerDrawResultService.updateDeliveryStatus("CONTENT-001", 999L, request))
                 .isInstanceOf(DrawEventException.class)
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.DRAW_RESULT_NOT_FOUND);
@@ -122,15 +127,13 @@ class ManagerDrawResultServiceTest {
         User currentUser = createUser(1L);
         User otherUser = createUser(2L);
         Content otherContent = createContent("CONTENT-002", otherUser);
-        InvitationCode invitationCode = createInvitationCode("INVITE-001", "참가자A", otherContent);
-        DrawResult drawResult = createDrawResult(10L, otherContent, invitationCode, false);
         DrawResultDeliveryUpdateRequest request = new DrawResultDeliveryUpdateRequest();
         ReflectionTestUtils.setField(request, "delivered", true);
 
-        when(currentUserService.getCurrentUserEntity()).thenReturn(currentUser);
-        when(drawResultRepository.findById(10L)).thenReturn(Optional.of(drawResult));
+        when(contentRepository.findByCodeForUpdate("CONTENT-002")).thenReturn(Optional.of(otherContent));
+        when(currentUserService.isContentOwner(otherContent)).thenReturn(false);
 
-        assertThatThrownBy(() -> managerDrawResultService.updateDeliveryStatus(10L, request))
+        assertThatThrownBy(() -> managerDrawResultService.updateDeliveryStatus("CONTENT-002", 10L, request))
                 .isInstanceOf(DrawEventException.class)
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.CONTENT_NOT_FOUND);
@@ -144,6 +147,7 @@ class ManagerDrawResultServiceTest {
 
     private Content createContent(String code, User user) {
         Content content = new Content(code, ContentType.DRAW, user, "Lucky Drop", "Event description");
+        ReflectionTestUtils.setField(content, "id", 1L);
         ReflectionTestUtils.setField(content, "createdAt", OffsetDateTime.parse("2026-04-01T10:00:00+09:00"));
         return content;
     }

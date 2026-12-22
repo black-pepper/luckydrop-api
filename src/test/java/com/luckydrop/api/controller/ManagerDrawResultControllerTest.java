@@ -54,8 +54,7 @@ class ManagerDrawResultControllerTest {
         when(managerDrawResultService.getManagerDrawResults(eq("CONTENT-001"), any(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(response), pageable, 11));
 
-        mockMvc.perform(get("/api/manage/draw-results")
-                        .param("contentCode", "CONTENT-001")
+        mockMvc.perform(get("/api/manage/contents/CONTENT-001/draw/results")
                         .param("drawnAtFrom", "2026-04-29T00:00:00+09:00")
                         .param("drawnAtTo", "2026-04-29T23:59:59Z")
                         .param("delivered", "false")
@@ -88,8 +87,7 @@ class ManagerDrawResultControllerTest {
 
     @Test
     void 잘못된_drawnAt_형식이면_400을_반환한다() throws Exception {
-        mockMvc.perform(get("/api/manage/draw-results")
-                        .param("contentCode", "CONTENT-001")
+        mockMvc.perform(get("/api/manage/contents/CONTENT-001/draw/results")
                         .param("drawnAtFrom", "not-a-date"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));

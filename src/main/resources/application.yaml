@@ -13,6 +13,11 @@ spring:
     properties:
       hibernate:
         format_sql: false
+        jdbc:
+          # Driver messages can include invitation codes or submitted data.
+          log:
+            errors: false
+            warnings: false
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
 server:
@@ -42,6 +47,5 @@ app:
       execute-ip-content-per-minute: 10
     public-paths:
       - /error
-      - /api/draw/**
       - /actuator/health
       - /actuator/info
