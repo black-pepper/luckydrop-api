@@ -1,6 +1,5 @@
 package com.luckydrop.api.domain.versus.entity;
 
-import com.luckydrop.api.domain.versus.entity.VersusRules.Side;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -21,9 +20,7 @@ public class VersusVote {
     private Long invitationId;
     @Column(nullable = false)
     private Long contentId;
-    @Enumerated(EnumType.STRING)
-    @Column(length = 1)
-    private Side side;
+    private Long optionId;
     private long voteVersion;
     @Column(nullable = false)
     private UUID lastRequestId;
@@ -34,8 +31,8 @@ public class VersusVote {
         this.contentId = contentId;
     }
 
-    public void accept(Side side, UUID requestId) {
-        this.side = side;
+    public void accept(Long optionId, UUID requestId) {
+        this.optionId = optionId;
         this.lastRequestId = requestId;
         this.voteVersion++;
     }

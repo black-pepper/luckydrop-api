@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.random.RandomGenerator;
 
@@ -170,21 +171,24 @@ public class VersusCommandService {
         long contentId = game.getContentId();
         require(repository.admitted(contentId, invitation.getId()));
         VersusMatch match = openMatch(game, matchCode);
+        var sides = repository.sides(match);
+        Long optionId = sides.optionId(request.side());
+        require(request.side() == null || optionId != null);
         VersusVote vote = repository.vote(match.getId(), invitation.getId());
         if (vote != null && request.requestId().equals(vote.getLastRequestId())) {
-            require(vote.getSide() == request.side() && vote.getVoteVersion() - 1 == request.expectedVoteVersion());
-            return voteResponse(vote, game);
+            require(Objects.equals(vote.getOptionId(), optionId) && vote.getVoteVersion() - 1 == request.expectedVoteVersion());
+            return voteResponse(vote, sides.sideOf(vote.getOptionId()), game);
         }
         require((vote == null ? 0L : vote.getVoteVersion()) == request.expectedVoteVersion());
         if (vote == null) {
             vote = new VersusVote(match.getId(), invitation.getId(), contentId);
-            vote.accept(request.side(), request.requestId());
+            vote.accept(optionId, request.requestId());
             repository.insert(vote);
         } else {
-            vote.accept(request.side(), request.requestId());
+            vote.accept(optionId, request.requestId());
         }
         changed(game, false, invitation.getId());
-        return voteResponse(vote, game);
+        return voteResponse(vote, sides.sideOf(vote.getOptionId()), game);
     }
 
     public VersusResponse.ChatAccepted chat(String code, String invitationCode, UUID matchCode, VersusRequest.Chat request) {
@@ -203,7 +207,7 @@ public class VersusCommandService {
         require(repository.admitted(contentId, invitation.getId()) && game.isChatEnabled());
         VersusMatch match = openMatch(game, matchCode);
         VersusVote vote = repository.vote(match.getId(), invitation.getId());
-        require(vote != null && vote.getSide() != null);
+        require(vote != null && vote.getOptionId() != null);
         OffsetDateTime last = repository.lastChat(invitation.getId());
         if (last != null && now.isBefore(last.plusSeconds(3))) {
             OffsetDateTime retryAt = last.plusSeconds(3);
@@ -211,7 +215,7 @@ public class VersusCommandService {
             throw new DrawEventException(ErrorCode.VERSUS_CHAT_RATE_LIMIT, retryAfter, "retryAt", retryAt.toString());
         }
         VersusChat chat = repository.insert(new VersusChat(contentId, match.getId(), invitation.getId(),
-                request.requestId(), vote.getSide(), body, now));
+                request.requestId(), vote.getOptionId(), body, now));
         changed(game, false, invitation.getId());
         return chatResponse(chat, game);
     }
@@ -240,7 +244,9 @@ public class VersusCommandService {
                 }
                 var left = repository.insert(new VersusOption(id, i * 2, a));
                 var right = repository.insert(new VersusOption(id, i * 2 + 1, b));
-                repository.insert(new VersusMatch(id, 1, i, question, left.getId(), right.getId()));
+                var match = repository.insert(new VersusMatch(id, 1, i, question));
+                assign(match, left.getId(), 0);
+                assign(match, right.getId(), 1);
             }
         } else {
             if (config.candidates() == null || config.candidates().size() < 2 || config.questions() != null) {
@@ -261,8 +267,15 @@ public class VersusCommandService {
         }
         List<VersusMatch> schedule;
         if (game.getMode() == Mode.WORLD_CUP) {
-            schedule = VersusBracket.seed(id, repository.options(id).stream().map(VersusOption::getId).toList(), random);
-            schedule.forEach(repository::insert);
+            var seeds = VersusBracket.seed(id, repository.options(id).stream().map(VersusOption::getId).toList(), random);
+            schedule = seeds.stream().map(seed -> repository.insert(seed.match())).toList();
+            for (var seed : seeds) {
+                assign(seed.match(), seed.a(), 0);
+                assign(seed.match(), seed.b(), 1);
+                if (seed.bye()) {
+                    seed.match().bye(seed.a());
+                }
+            }
         } else {
             schedule = repository.matches(id);
         }
@@ -271,27 +284,39 @@ public class VersusCommandService {
 
     private void openNext(VersusGame game, List<VersusMatch> schedule, OffsetDateTime now) {
         VersusMatch next = schedule.stream().filter(m -> m.getPhase() == Phase.PENDING).findFirst().orElse(null);
-        require(next != null && next.getAId() != null && next.getBId() != null);
+        require(next != null);
+        var sides = repository.sides(next);
+        require(sides.a() != null && sides.b() != null);
         next.open();
         game.openMatch(next.getId(), now);
     }
 
     private void close(VersusGame game, VersusMatch current, OffsetDateTime now) {
+        var sides = repository.sides(current);
+        require(sides.a() != null && sides.b() != null);
         var counts = repository.counts(current.getId());
         Long winner = null;
         if (game.getMode() == Mode.WORLD_CUP) {
             if (counts.a() == counts.b()) {
                 throw new DrawEventException(ErrorCode.VERSUS_TIE);
             }
-            winner = counts.a() > counts.b() ? current.getAId() : current.getBId();
+            winner = counts.a() > counts.b() ? sides.a().getOptionId() : sides.b().getOptionId();
             if (current.getRoundNo() > 2) {
-                repository.slot(game.getContentId(), current.getRoundNo() / 2, current.getSlotNo() / 2)
-                        .placeWinner(current.getSlotNo(), winner);
+                var next = repository.slot(game.getContentId(), current.getRoundNo() / 2, current.getSlotNo() / 2);
+                assign(next, winner, current.getSlotNo() % 2);
             }
         }
-        current.close(counts.a(), counts.b(), winner, now);
+        sides.a().confirm(counts.a());
+        sides.b().confirm(counts.b());
+        current.close(winner, now);
         repository.deleteVotesForMatch(current.getId());
         game.advanceClock(now);
+    }
+
+    private void assign(VersusMatch match, Long optionId, int ordinal) {
+        if (optionId != null) {
+            repository.insert(new VersusMatchOption(match, optionId, ordinal));
+        }
     }
 
     private VersusMatch openMatch(VersusGame game, UUID code) {
@@ -354,8 +379,8 @@ public class VersusCommandService {
                 current == null ? null : current.getCode());
     }
 
-    private VersusResponse.Vote voteResponse(VersusVote vote, VersusGame game) {
-        return new VersusResponse.Vote(vote.getSide(), vote.getVoteVersion(), vote.getLastRequestId(), game.getRevision());
+    private VersusResponse.Vote voteResponse(VersusVote vote, Side side, VersusGame game) {
+        return new VersusResponse.Vote(side, vote.getVoteVersion(), vote.getLastRequestId(), game.getRevision());
     }
 
     private VersusResponse.ChatAccepted chatResponse(VersusChat chat, VersusGame game) {

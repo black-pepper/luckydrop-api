@@ -33,7 +33,7 @@ create table public.invitation_codes (
   last_used_at timestamp with time zone null,
   created_at timestamp with time zone not null default now(),
   updated_at timestamp with time zone not null default now(),
-  name text null,
+  name text not null,
   content_id bigint not null,
   allowed_draw_count integer not null,
   used_draw_count integer not null default 0,
@@ -177,35 +177,47 @@ create table public.versus_matches (
   round_no integer not null check (round_no > 0 and (round_no & (round_no - 1)) = 0),
   slot_no integer not null check (slot_no >= 0 and (round_no = 1 or slot_no < round_no / 2)),
   question varchar(80),
-  a_id bigint,
-  b_id bigint,
   phase text not null default 'PENDING' check (phase in ('PENDING', 'OPEN', 'CLOSED', 'BYE', 'VOID')),
-  a_count bigint check (a_count >= 0),
-  b_count bigint check (b_count >= 0),
   winner_id bigint,
   closed_at timestamptz,
   unique (content_id, round_no, slot_no),
   unique (content_id, id),
-  foreign key (content_id, a_id) references public.versus_options (content_id, id),
-  foreign key (content_id, b_id) references public.versus_options (content_id, id),
-  foreign key (content_id, winner_id) references public.versus_options (content_id, id),
-  check (phase <> 'OPEN' or (a_id is not null and b_id is not null and a_id <> b_id)),
-  check (winner_id is null or (a_id is not null and winner_id = a_id) or (b_id is not null and winner_id = b_id))
+  constraint versus_matches_closed_at_check check (phase <> 'CLOSED' or closed_at is not null)
 );
 
 alter table public.versus_games
   add constraint versus_games_current_match_fkey
   foreign key (content_id, current_match_id) references public.versus_matches (content_id, id);
 
+create table public.versus_match_options (
+  match_id bigint not null,
+  option_id bigint not null,
+  content_id bigint not null,
+  ordinal integer not null check (ordinal in (0, 1)),
+  vote_count bigint check (vote_count >= 0),
+  primary key (match_id, option_id),
+  unique (match_id, ordinal),
+  foreign key (content_id, match_id) references public.versus_matches (content_id, id),
+  foreign key (content_id, option_id) references public.versus_options (content_id, id)
+);
+
+alter table public.versus_match_options enable row level security;
+revoke all on table public.versus_match_options from PUBLIC, anon, authenticated;
+
+alter table public.versus_matches
+  add constraint versus_matches_winner_assignment_fkey
+  foreign key (id, winner_id) references public.versus_match_options (match_id, option_id);
+
 create table public.versus_votes (
   match_id bigint not null,
   invitation_id bigint not null,
   content_id bigint not null,
-  side char(1) check (side in ('A', 'B')),
+  option_id bigint,
   vote_version bigint not null check (vote_version >= 1),
   last_request_id uuid not null,
   primary key (match_id, invitation_id),
   foreign key (content_id, match_id) references public.versus_matches (content_id, id),
+  foreign key (match_id, option_id) references public.versus_match_options (match_id, option_id),
   foreign key (invitation_id, content_id) references public.invitation_codes (id, content_id)
 );
 
@@ -216,12 +228,13 @@ create table public.versus_chats (
   match_id bigint not null,
   invitation_id bigint not null,
   request_id uuid not null,
-  side char(1) not null check (side in ('A', 'B')),
+  option_id bigint not null,
   body varchar(80) not null check (length(btrim(body)) > 0),
   created_at timestamptz not null,
   hidden_at timestamptz,
   unique (invitation_id, request_id),
   foreign key (content_id, match_id) references public.versus_matches (content_id, id),
+  foreign key (match_id, option_id) references public.versus_match_options (match_id, option_id),
   foreign key (invitation_id, content_id) references public.invitation_codes (id, content_id)
 );
 
@@ -230,7 +243,7 @@ create index idx_versus_games_last_action on public.versus_games (last_action_at
 create index idx_versus_games_paused on public.versus_games (paused_at) where status = 'PAUSED';
 create index idx_versus_games_completed on public.versus_games (completed_at) where status = 'COMPLETED';
 create index idx_versus_chats_invitation_created on public.versus_chats (invitation_id, created_at desc);
-create index idx_versus_chats_visible_match_side on public.versus_chats (match_id, side, id desc) where hidden_at is null;
+create index idx_versus_chats_visible_match_option on public.versus_chats (match_id, option_id, id desc) where hidden_at is null;
 create index idx_versus_chats_content on public.versus_chats (content_id);
 
 alter table public.versus_games enable row level security;

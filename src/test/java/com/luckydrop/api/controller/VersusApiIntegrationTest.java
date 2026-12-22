@@ -157,6 +157,72 @@ class VersusApiIntegrationTest {
     }
 
     @Test
+    void requiresInvitationNamesInSingleBatchAndUpdateRequests() throws Exception {
+        for (String type : List.of("DRAW", "MESSAGE", "VERSUS")) {
+            String game = type.equals("VERSUS") ? balance()
+                    : data(owner(post(MANAGE), Map.of("type", type, "title", "Legacy")), 200).path("code").asString();
+            var validInvite = invite(game, "Guest");
+            String invites = MANAGE + "/" + game + "/invitation-codes";
+            for (int input = 0; input < 4; input++) {
+                var request = mapper.createObjectNode().put("code", freshCode()).put("allowedDrawCount", 1);
+                switch (input) {
+                    case 1 -> request.putNull("name");
+                    case 2 -> request.put("name", "");
+                    case 3 -> request.put("name", " \t ");
+                    default -> { }
+                }
+                var batch = mapper.createObjectNode();
+                batch.putArray("invitationCodes").add(request);
+                var update = request.deepCopy().put("active", true);
+                update.remove("code");
+                var operations = List.of(owner(post(invites), request), owner(post(invites + "/batch"), batch),
+                        owner(put(invites + "/" + validInvite.id()), update));
+                for (var operation : operations) {
+                    var result = execute(operation);
+                    assertThat(result.getResponse().getStatus()).isEqualTo(400);
+                    assertThat(body(result).path("fieldErrors").propertyNames()).anyMatch(field -> field.endsWith("name"));
+                }
+            }
+        }
+    }
+
+    @Test
+    void refusesToOpenWhenAnAssignmentIsMissing() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        jdbc.update("delete from versus_match_options where ordinal=1 and content_id=(select id from contents where code=?)", game);
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        subscribe(game, guest.code(), 200);
+        action(game, Action.START, 1, null, 409);
+        var state = data(owner(get(managerPath(game) + "/state")), 200);
+        assertThat(state.path("schedule").get(0).path("phase").asString()).isEqualTo("PENDING");
+        assertThat(state.path("controlVersion").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void chatCursorStaysWithTheOriginalAssignmentAfterAVoteChanges() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        String match = start(game, guest);
+        vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
+        for (int i = 0; i < 31; i++) {
+            chat(game, guest.code(), match, UUID.randomUUID().toString(), 200);
+            now.set(now.get().plusSeconds(3));
+        }
+        vote(game, guest.code(), match, "B", 1, UUID.randomUUID().toString(), 200);
+        action(game, Action.CLOSE, 2, match, 200);
+        action(game, Action.COMPLETE, 3, null, 200);
+        String path = playerPath(game) + "/matches/" + match + "/chats";
+        var first = data(player(get(path).param("side", "A"), guest.code()), 200);
+        assertThat(first.path("items").size()).isEqualTo(30);
+        String cursor = first.path("nextCursor").asString();
+        assertThat(data(player(get(path).param("side", "A").param("cursor", cursor), guest.code()), 200)
+                .path("items").size()).isOne();
+        assertThat(data(player(get(path).param("side", "B"), guest.code()), 200).path("items").size()).isZero();
+        data(player(get(path).param("side", "B").param("cursor", cursor), guest.code()), 404);
+    }
+
+    @Test
     void verifiesWithoutAdmissionAndSeparatesTheScreensThroughCompletion() throws Exception {
         var game = balance();
         var guest = invite(game, "First name");
@@ -260,6 +326,7 @@ class VersusApiIntegrationTest {
         job.reconcile();
         data(player(get(playerPath(game) + "/results"), guest.code()), 410);
         assertThat(countFor(game, "versus_options")).isZero();
+        assertThat(countFor(game, "versus_match_options")).isZero();
         assertThat(countFor(game, "versus_matches")).isZero();
         assertThat(countFor(game, "versus_chats")).isZero();
         assertThat(countFor(game, "versus_admissions")).isZero();
@@ -375,7 +442,7 @@ class VersusApiIntegrationTest {
     @Test
     void persistsWorldCupBracketAndRequiresAWinningVote() throws Exception {
         String game = data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Cup", "detail",
-                Map.of("mode", "WORLD_CUP", "candidates", List.of("C1", "C2", "C3", "C4", "C5")))), 200)
+                Map.of("mode", "WORLD_CUP", "candidates", List.of("C1", "C1", "C3", "C4", "C5")))), 200)
                 .path("code").asString();
         var guest = invite(game, "Guest");
         action(game, Action.OPEN_LOBBY, 0, null, 200);
@@ -389,9 +456,27 @@ class VersusApiIntegrationTest {
         assertThat(first.path("voteMatchCount").asInt()).isEqualTo(1);
         action(game, Action.CLOSE, 2, currentMatch, 409);
         long version = 2;
+        int nextOrdinal = (first.path("slotNumber").asInt() - 1) % 2;
         for (int i = 0; i < 4; i++) {
-            vote(game, guest.code(), currentMatch, "A", 0, UUID.randomUUID().toString(), 200);
+            String side = i == 0 && nextOrdinal == 0 ? "B" : "A";
+            vote(game, guest.code(), currentMatch, side, 0, UUID.randomUUID().toString(), 200);
             action(game, Action.CLOSE, version++, currentMatch, 200);
+            if (i == 0) {
+                boolean advancedToOtherSide = Boolean.TRUE.equals(jdbc.queryForObject("""
+                        select exists (
+                            select 1 from versus_matches source
+                            join versus_match_options original on original.match_id=source.id
+                                and original.option_id=source.winner_id
+                            join versus_matches target on target.content_id=source.content_id
+                                and target.round_no=source.round_no/2 and target.slot_no=source.slot_no/2
+                            join versus_match_options advanced on advanced.match_id=target.id
+                                and advanced.option_id=source.winner_id
+                            where source.code=? and advanced.ordinal=? and original.ordinal<>advanced.ordinal
+                                and advanced.vote_count is null
+                        )
+                        """, Boolean.class, UUID.fromString(currentMatch), nextOrdinal));
+                assertThat(advancedToOtherSide).isTrue();
+            }
             if (i < 3) {
                 currentMatch = action(game, Action.NEXT, version++, currentMatch, 200).path("currentMatchCode").asString();
             }
@@ -400,6 +485,12 @@ class VersusApiIntegrationTest {
         var results = data(owner(get(managerPath(game) + "/results")), 200);
         assertThat(results.path("matches").size()).isEqualTo(7);
         assertThat(results.path("champion").asString()).startsWith("C");
+        data(owner(delete(MANAGE + "/" + game)), 200);
+        now.set(OffsetDateTime.parse(results.path("expiresAt").asString()).toInstant());
+        job.reconcile();
+        job.reconcile();
+        assertThat(countFor(game, "versus_match_options")).isZero();
+        assertThat(countFor(game, "versus_matches")).isZero();
     }
 
     @Test

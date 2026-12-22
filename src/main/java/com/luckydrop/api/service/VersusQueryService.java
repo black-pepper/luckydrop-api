@@ -53,9 +53,12 @@ public class VersusQueryService {
                     options.stream().map(VersusOption::getLabel).toList());
         }
         Map<Long, String> labels = labels(options);
-        var questions = repository.matches(game.getContentId()).stream()
-                .map(match -> new VersusRequest.Question(match.getQuestion(), labels.get(match.getAId()),
-                        labels.get(match.getBId()))).toList();
+        var assignments = repository.assignments(game.getContentId());
+        var questions = repository.matches(game.getContentId()).stream().map(match -> {
+            var sides = sides(assignments, match);
+            return new VersusRequest.Question(match.getQuestion(), labels.get(sides.optionId(Side.A)),
+                    labels.get(sides.optionId(Side.B)));
+        }).toList();
         return new VersusResponse.Config(game.getControlVersion(), game.getMode(), questions, null);
     }
 
@@ -153,21 +156,23 @@ public class VersusQueryService {
 
     private VersusResponse.HostState host(VersusGame game) {
         var current = repository.current(game);
-        var schedule = views(game);
+        var assignments = repository.assignments(game.getContentId());
+        var schedule = views(game, repository.matches(game.getContentId()), assignments);
         return new VersusResponse.HostState(game.getMode(), game.getStatus(), game.isLobbyOpen(), game.isChatEnabled(),
-                game.getRevision(), game.getControlVersion(), code(current), schedule, tally(current),
+                game.getRevision(), game.getControlVersion(), code(current), schedule, tally(current, sides(assignments, current)),
                 game.getLastActionAt(), game.getPausedAt(), game.getCompletedAt());
     }
 
     private VersusResponse.MainState main(VersusGame game) {
         var current = repository.current(game);
+        var sides = repository.sides(current);
         VersusResponse.LiveSide aLive = null;
         VersusResponse.LiveSide bLive = null;
         List<VersusResponse.Chat> aChats = null;
         List<VersusResponse.Chat> bChats = null;
         if (current != null && (current.getPhase() == Phase.OPEN || current.getPhase() == Phase.CLOSED)) {
-            aChats = chats(repository.visibleChats(current.getId(), Side.A, null, 3));
-            bChats = chats(repository.visibleChats(current.getId(), Side.B, null, 3));
+            aChats = chats(repository.visibleChats(current.getId(), sides.optionId(Side.A), null, 3), Side.A);
+            bChats = chats(repository.visibleChats(current.getId(), sides.optionId(Side.B), null, 3), Side.B);
             if (current.getPhase() == Phase.OPEN) {
                 var names = repository.liveNicknames(current.getId());
                 aLive = liveSide(names, Side.A);
@@ -175,8 +180,8 @@ public class VersusQueryService {
             }
         }
         return new VersusResponse.MainState(game.getMode(), game.getStatus(), game.isLobbyOpen(),
-                game.isChatEnabled(), game.getRevision(), code(current), view(current), aLive, bLive,
-                aChats, bChats, tally(current));
+                game.isChatEnabled(), game.getRevision(), code(current), view(current, sides), aLive, bLive,
+                aChats, bChats, tally(current, sides));
     }
 
     private VersusResponse.LiveSide liveSide(List<VersusRepository.Nickname> names, Side side) {
@@ -190,11 +195,12 @@ public class VersusQueryService {
             throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
         }
         var current = repository.current(game);
+        var sides = repository.sides(current);
         VersusVote vote = current == null || current.getPhase() != Phase.OPEN ? null
                 : repository.vote(current.getId(), invitation.getId());
         return new VersusResponse.ParticipantState(game.getMode(), game.getStatus(), game.isLobbyOpen(),
-                game.isChatEnabled(), game.getRevision(), code(current), view(current), tally(current),
-                invitation.getName(), vote == null ? null : vote.getSide(), vote == null ? 0 : vote.getVoteVersion(),
+                game.isChatEnabled(), game.getRevision(), code(current), view(current, sides), tally(current, sides),
+                invitation.getName(), vote == null ? null : sides.sideOf(vote.getOptionId()), vote == null ? 0 : vote.getVoteVersion(),
                 vote == null ? null : vote.getLastRequestId());
     }
 
@@ -206,7 +212,8 @@ public class VersusQueryService {
     private VersusResponse.Results results(VersusGame game) {
         requireResults(game);
         var matches = repository.matches(game.getContentId());
-        var views = views(game, matches);
+        var assignments = repository.assignments(game.getContentId());
+        var views = views(game, matches, assignments);
         List<VersusResponse.FinalMatch> results = new ArrayList<>();
         String champion = null;
         for (int i = 0; i < matches.size(); i++) {
@@ -215,9 +222,9 @@ public class VersusQueryService {
                 continue;
             }
             var view = views.get(i);
-            Side winningSide = match.getWinnerId() == null ? null :
-                    (match.getWinnerId().equals(match.getAId()) ? Side.A : Side.B);
-            results.add(new VersusResponse.FinalMatch(view, tally(match), winningSide));
+            var sides = sides(assignments, match);
+            Side winningSide = sides.sideOf(match.getWinnerId());
+            results.add(new VersusResponse.FinalMatch(view, tally(match, sides), winningSide));
             if (match.getRoundNo() == 2 && winningSide != null) {
                 champion = winningSide == Side.A ? view.a() : view.b();
             }
@@ -232,24 +239,26 @@ public class VersusQueryService {
         if (match == null || match.getPhase() != Phase.CLOSED) {
             throw new DrawEventException(ErrorCode.VERSUS_MATCH_NOT_FOUND);
         }
+        Long optionId = repository.sides(match).optionId(side);
         var anchor = cursor == null ? null : repository.chat(game.getContentId(), cursor);
-        if (cursor != null && (anchor == null || !match.getId().equals(anchor.getMatchId()) || anchor.getSide() != side)) {
+        if (cursor != null && (anchor == null || !match.getId().equals(anchor.getMatchId())
+                || !anchor.getOptionId().equals(optionId))) {
             throw new DrawEventException(ErrorCode.VERSUS_CHAT_NOT_FOUND);
         }
-        var page = repository.visibleChats(match.getId(), side, anchor == null ? null : anchor.getId(), CHAT_PAGE_SIZE + 1);
+        var page = repository.visibleChats(match.getId(), optionId, anchor == null ? null : anchor.getId(), CHAT_PAGE_SIZE + 1);
         boolean hasPrevious = page.size() > CHAT_PAGE_SIZE;
         var items = page.subList(0, Math.min(CHAT_PAGE_SIZE, page.size()));
-        return new VersusResponse.ChatPage(chats(items), hasPrevious ? items.getLast().getCode() : null);
+        return new VersusResponse.ChatPage(chats(items, side), hasPrevious ? items.getLast().getCode() : null);
     }
 
-    private List<VersusResponse.Chat> chats(List<VersusChat> rows) {
+    private List<VersusResponse.Chat> chats(List<VersusChat> rows, Side side) {
         var authors = repository.authors(rows.stream().map(VersusChat::getInvitationId).distinct().toList())
                 .stream().collect(Collectors.toMap(VersusRepository.Author::id, VersusRepository.Author::name));
         return rows.stream().map(row -> new VersusResponse.Chat(row.getCode(), authors.get(row.getInvitationId()),
-                row.getSide(), row.getBody(), row.getCreatedAt())).toList();
+                side, row.getBody(), row.getCreatedAt())).toList();
     }
 
-    private VersusResponse.Match view(VersusMatch match) {
+    private VersusResponse.Match view(VersusMatch match, VersusMatchOption.Sides sides) {
         if (match == null || match.getPhase() == Phase.VOID) {
             return null;
         }
@@ -257,14 +266,11 @@ public class VersusQueryService {
         int round = match.getRoundNo();
         return new VersusResponse.Match(match.getCode(), round, match.getSlotNo() + 1,
                 round == 1 ? progress.ballots() : round / 2, progress.ballotNumber(), progress.ballots(),
-                match.getPhase(), match.getQuestion(), repository.label(match.getAId()), repository.label(match.getBId()));
+                match.getPhase(), match.getQuestion(), repository.label(sides.optionId(Side.A)), repository.label(sides.optionId(Side.B)));
     }
 
-    private List<VersusResponse.Match> views(VersusGame game) {
-        return views(game, repository.matches(game.getContentId()));
-    }
-
-    private List<VersusResponse.Match> views(VersusGame game, List<VersusMatch> matches) {
+    private List<VersusResponse.Match> views(VersusGame game, List<VersusMatch> matches,
+                                             Map<Long, List<VersusMatchOption>> assignments) {
         var labels = labels(repository.options(game.getContentId()));
         Map<Integer, Integer> counts = new HashMap<>();
         Map<Integer, Integer> position = new HashMap<>();
@@ -276,9 +282,10 @@ public class VersusQueryService {
         return matches.stream().map(match -> {
             int round = match.getRoundNo();
             Integer voteNumber = match.getPhase() == Phase.BYE ? null : position.merge(round, 1, Integer::sum);
+            var sides = sides(assignments, match);
             return new VersusResponse.Match(match.getCode(), round, match.getSlotNo() + 1,
                     round == 1 ? matches.size() : round / 2, voteNumber, counts.getOrDefault(round, 0),
-                    match.getPhase(), match.getQuestion(), labels.get(match.getAId()), labels.get(match.getBId()));
+                    match.getPhase(), match.getQuestion(), labels.get(sides.optionId(Side.A)), labels.get(sides.optionId(Side.B)));
         }).toList();
     }
 
@@ -286,13 +293,18 @@ public class VersusQueryService {
         return options.stream().collect(Collectors.toMap(VersusOption::getId, VersusOption::getLabel));
     }
 
-    private VersusResponse.Tally tally(VersusMatch match) {
+    private static VersusMatchOption.Sides sides(Map<Long, List<VersusMatchOption>> assignments, VersusMatch match) {
+        return VersusMatchOption.Sides.from(match == null ? List.of() : assignments.getOrDefault(match.getId(), List.of()));
+    }
+
+    private VersusResponse.Tally tally(VersusMatch match, VersusMatchOption.Sides sides) {
         if (match == null || match.getPhase() != Phase.CLOSED) {
             return null;
         }
-        double total = (double) match.getACount() + match.getBCount();
-        return new VersusResponse.Tally(match.getACount(), match.getBCount(),
-                total == 0 ? null : match.getACount() / total, total == 0 ? null : match.getBCount() / total, total == 0);
+        long a = sides.a().getVoteCount();
+        long b = sides.b().getVoteCount();
+        double total = (double) a + b;
+        return new VersusResponse.Tally(a, b, total == 0 ? null : a / total, total == 0 ? null : b / total, total == 0);
     }
 
     private UUID code(VersusMatch match) {

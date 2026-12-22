@@ -1,6 +1,5 @@
 package com.luckydrop.api.domain.versus.entity;
 
-import com.luckydrop.api.domain.versus.entity.VersusRules.Side;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -27,9 +26,8 @@ public class VersusChat {
     private Long invitationId;
     @Column(nullable = false)
     private UUID requestId;
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 1)
-    private Side side;
+    @Column(nullable = false)
+    private Long optionId;
     @Column(nullable = false, length = 80)
     private String body;
     @Column(nullable = false)
@@ -37,12 +35,12 @@ public class VersusChat {
     private OffsetDateTime hiddenAt;
 
     public VersusChat(Long contentId, Long matchId, Long invitationId, UUID requestId,
-                      Side side, String body, OffsetDateTime now) {
+                      Long optionId, String body, OffsetDateTime now) {
         this.contentId = contentId;
         this.matchId = matchId;
         this.invitationId = invitationId;
         this.requestId = requestId;
-        this.side = side;
+        this.optionId = optionId;
         this.body = body;
         this.createdAt = now;
     }

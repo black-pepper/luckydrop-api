@@ -9,6 +9,8 @@ import org.springframework.stereotype.Repository;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.Set;
 import java.util.UUID;
 
@@ -67,24 +69,31 @@ public class VersusRepository {
         return em.find(VersusVote.class, new VersusVote.Key(matchId, invitationId));
     }
 
+    public VersusMatchOption.Sides sides(VersusMatch match) {
+        if (match == null) {
+            return new VersusMatchOption.Sides(null, null);
+        }
+        return VersusMatchOption.Sides.from(em.createQuery("from VersusMatchOption where matchId = :id",
+                VersusMatchOption.class).setParameter("id", match.getId()).getResultList());
+    }
+
+    public Map<Long, List<VersusMatchOption>> assignments(long contentId) {
+        return em.createQuery("from VersusMatchOption where contentId = :id", VersusMatchOption.class)
+                .setParameter("id", contentId).getResultList().stream()
+                .collect(Collectors.groupingBy(VersusMatchOption::getMatchId));
+    }
+
     public record Counts(long a, long b) {
     }
 
     public Counts counts(long matchId) {
         var rows = em.createQuery("""
-                select side, count(*) from VersusVote
-                where matchId = :id and side is not null group by side
+                select a.ordinal, count(v.invitationId)
+                from VersusMatchOption a left join VersusVote v
+                  on v.matchId = a.matchId and v.optionId = a.optionId
+                where a.matchId = :id group by a.ordinal order by a.ordinal
                 """, Object[].class).setParameter("id", matchId).getResultList();
-        long a = 0;
-        long b = 0;
-        for (Object[] row : rows) {
-            if (row[0] == Side.A) {
-                a = (Long) row[1];
-            } else {
-                b = (Long) row[1];
-            }
-        }
-        return new Counts(a, b);
+        return new Counts((Long) rows.get(0)[1], (Long) rows.get(1)[1]);
     }
 
     public void deleteVotesForMatch(long matchId) {
@@ -118,12 +127,12 @@ public class VersusRepository {
                 .setParameter("id", invitationId).getSingleResult();
     }
 
-    public List<VersusChat> visibleChats(long matchId, Side side, Long before, int limit) {
+    public List<VersusChat> visibleChats(long matchId, Long optionId, Long before, int limit) {
         String cursor = before == null ? "" : " and id < :before";
         var query = em.createQuery("""
-                from VersusChat where matchId = :id and side = :side and hiddenAt is null
+                from VersusChat where matchId = :id and optionId = :optionId and hiddenAt is null
                 """ + cursor + " order by id desc", VersusChat.class)
-                .setParameter("id", matchId).setParameter("side", side).setMaxResults(limit);
+                .setParameter("id", matchId).setParameter("optionId", optionId).setMaxResults(limit);
         if (before != null) {
             query.setParameter("before", before);
         }
@@ -136,11 +145,13 @@ public class VersusRepository {
     public List<Nickname> liveNicknames(long matchId) {
         // Approved selections survive access revocation. Use the current display name even for soft-deleted codes.
         List<?> rows = em.createNativeQuery("""
-                select v.side, i.name from versus_votes v join invitation_codes i on i.id = v.invitation_id
-                where v.match_id = :id and v.side is not null order by i.name, i.id
+                select a.ordinal, i.name from versus_votes v
+                join versus_match_options a on a.match_id = v.match_id and a.option_id = v.option_id
+                join invitation_codes i on i.id = v.invitation_id
+                where v.match_id = :id order by i.name, i.id
                 """, Object[].class).setParameter("id", matchId).getResultList();
         return rows.stream().map(Object[].class::cast)
-                .map(row -> new Nickname(Side.valueOf(row[0].toString()), (String) row[1])).toList();
+                .map(row -> new Nickname(((Number) row[0]).intValue() == 0 ? Side.A : Side.B, (String) row[1])).toList();
     }
 
     public record Author(Long id, String name) {
@@ -157,6 +168,7 @@ public class VersusRepository {
     }
 
     public void deleteConfiguration(long contentId) {
+        em.createQuery("delete from VersusMatchOption where contentId = :id").setParameter("id", contentId).executeUpdate();
         deleteMatches(contentId);
         deleteOptions(contentId);
     }
@@ -166,6 +178,8 @@ public class VersusRepository {
     }
 
     public void purge(long contentId) {
+        em.createQuery("update VersusMatch set winnerId = null where contentId = :id and winnerId is not null")
+                .setParameter("id", contentId).executeUpdate();
         em.createQuery("delete from VersusChat where contentId = :id").setParameter("id", contentId).executeUpdate();
         em.createQuery("delete from VersusVote where contentId = :id").setParameter("id", contentId).executeUpdate();
         deleteAdmissions(contentId);
