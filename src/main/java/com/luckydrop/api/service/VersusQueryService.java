@@ -29,11 +29,13 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class VersusQueryService {
+    private static final int MODERATION_CHAT_LIMIT = 100;
     private static final int CHAT_PAGE_SIZE = 30;
 
     private final VersusAccessService access;
     private final VersusRepository repository;
     private final Clock clock;
+    private final VersusPresence presence;
 
     public VersusResponse.Invitation verify(String code, String invitationCode) {
         var content = access.content(code, false);
@@ -75,7 +77,7 @@ public class VersusQueryService {
         return participant(access.game(content, false), access.invitation(content, invitationCode, now()));
     }
 
-    public record Viewer(String contentCode, long contentId, Screen screen, long viewerId) {
+    public record Viewer(String contentCode, long contentId, Screen screen, long viewerId, UUID connectionId) {
     }
 
     public enum Screen { HOST, MAIN, PARTICIPANT }
@@ -84,7 +86,7 @@ public class VersusQueryService {
         var content = access.owned(code, false);
         var game = access.game(content, false);
         requireStreamOpen(game);
-        return new Viewer(code, content.getId(), screen, content.getUser().getId());
+        return new Viewer(code, content.getId(), screen, content.getUser().getId(), UUID.randomUUID());
     }
 
     public record Snapshot(long revision, boolean complete, VersusResponse.State state) {
@@ -96,7 +98,8 @@ public class VersusQueryService {
         InvitationCode invitation = null;
         if (viewer.screen() == Screen.PARTICIPANT) {
             invitation = access.invitation(content, viewer.viewerId(), now());
-            if (game.getStatus() != Status.COMPLETED && !canEnter(game, invitation)) {
+            if (!presence.registered(viewer.connectionId()) || !repository.admitted(game.getContentId(), invitation.getId())
+                    || (game.getStatus() != Status.COMPLETED && !canEnter(game, invitation))) {
                 throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
             }
         } else {
@@ -158,8 +161,10 @@ public class VersusQueryService {
         var current = repository.current(game);
         var assignments = repository.assignments(game.getContentId());
         var schedule = views(game, repository.matches(game.getContentId()), assignments);
+        var moderation = current != null && current.getPhase() == Phase.OPEN
+                ? moderationChats(current.getId()) : List.<VersusResponse.ModerationChat>of();
         return new VersusResponse.HostState(game.getMode(), game.getStatus(), game.isLobbyOpen(), game.isChatEnabled(),
-                game.getRevision(), game.getControlVersion(), code(current), schedule, tally(current, sides(assignments, current)),
+                game.getRevision(), game.getControlVersion(), code(current), schedule, moderation, tally(current, sides(assignments, current)),
                 game.getLastActionAt(), game.getPausedAt(), game.getCompletedAt());
     }
 
@@ -251,9 +256,20 @@ public class VersusQueryService {
         return new VersusResponse.ChatPage(chats(items, side), hasPrevious ? items.getLast().getCode() : null);
     }
 
-    private List<VersusResponse.Chat> chats(List<VersusChat> rows, Side side) {
-        var authors = repository.authors(rows.stream().map(VersusChat::getInvitationId).distinct().toList())
+    private List<VersusResponse.ModerationChat> moderationChats(long matchId) {
+        var rows = repository.moderationChats(matchId, MODERATION_CHAT_LIMIT);
+        var authors = chatAuthors(rows);
+        return rows.stream().map(row -> new VersusResponse.ModerationChat(row.getCode(),
+                authors.get(row.getInvitationId()), row.getBody(), row.getCreatedAt())).toList();
+    }
+
+    private Map<Long, String> chatAuthors(List<VersusChat> rows) {
+        return repository.authors(rows.stream().map(VersusChat::getInvitationId).distinct().toList())
                 .stream().collect(Collectors.toMap(VersusRepository.Author::id, VersusRepository.Author::name));
+    }
+
+    private List<VersusResponse.Chat> chats(List<VersusChat> rows, Side side) {
+        var authors = chatAuthors(rows);
         return rows.stream().map(row -> new VersusResponse.Chat(row.getCode(), authors.get(row.getInvitationId()),
                 side, row.getBody(), row.getCreatedAt())).toList();
     }

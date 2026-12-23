@@ -37,6 +37,9 @@ public final class VersusResponse {
     public record Chat(UUID chatCode, String nickname, Side side, String body, OffsetDateTime createdAt) {
     }
 
+    public record ModerationChat(UUID chatCode, String nickname, String body, OffsetDateTime createdAt) {
+    }
+
     public record ChatPage(List<Chat> items,
                            @Schema(description = "이전 메시지를 요청할 때 사용할 불투명 커서") UUID nextCursor) {
     }
@@ -62,6 +65,8 @@ public final class VersusResponse {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record HostState(Mode mode, Status status, boolean lobbyOpen, boolean chatEnabled,
                             long revision, long controlVersion, UUID currentMatchCode, List<Match> schedule,
+                            @Schema(description = "현재 열린 대결의 숨기지 않은 최근 채팅 최대 100건, 최신순. 중단 중 열린 대결을 포함한다.")
+                            List<ModerationChat> moderationChats,
                             Tally finalTally, OffsetDateTime lastActionAt, OffsetDateTime pausedAt,
                             OffsetDateTime completedAt) implements State {
     }

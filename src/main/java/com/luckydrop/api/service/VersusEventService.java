@@ -53,8 +53,14 @@ public class VersusEventService {
 
     public SseEmitter participant(String code, String invitationCode) {
         lifecycle.reconcile(code);
-        var admitted = commands.admit(code, invitationCode);
-        return subscribe(new Viewer(code, admitted.contentId(), Screen.PARTICIPANT, admitted.invitationId()), null);
+        UUID connectionId = UUID.randomUUID();
+        try {
+            var admitted = commands.admit(code, invitationCode, connectionId);
+            return subscribe(new Viewer(code, admitted.contentId(), Screen.PARTICIPANT, admitted.invitationId(), connectionId), null);
+        } catch (RuntimeException failure) {
+            presence.disconnect(connectionId);
+            throw failure;
+        }
     }
 
     private SseEmitter subscribe(Viewer viewer, Instant expires) {
@@ -74,8 +80,8 @@ public class VersusEventService {
             }
             requireToken(sub);
             sendState(sub, "snapshot", snapshot.state());
-            if (viewer.screen() == Screen.PARTICIPANT) {
-                presence.connect(sub.id, viewer.contentId(), viewer.viewerId());
+            if (viewer.screen() == Screen.PARTICIPANT && !presence.connect(sub.id)) {
+                throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
             }
             sub.initialized = true;
             if (sub.pending.get()) {
@@ -95,6 +101,7 @@ public class VersusEventService {
     public void changed(VersusChanged event) {
         connections.values().stream().filter(sub -> sub.viewer.contentId() == event.contentId())
                 .filter(sub -> event.invitationId() == null || sub.viewer.screen() == Screen.MAIN
+                        || (event.moderationChanged() && sub.viewer.screen() == Screen.HOST)
                         || (sub.viewer.screen() == Screen.PARTICIPANT && sub.viewer.viewerId() == event.invitationId()))
                 .forEach(this::requestRefresh);
     }
@@ -176,7 +183,7 @@ public class VersusEventService {
         return switch (state) {
             case VersusResponse.HostState host -> new VersusResponse.HostState(host.mode(), host.status(),
                     host.lobbyOpen(), host.chatEnabled(), 0, host.controlVersion(), host.currentMatchCode(),
-                    host.schedule(), host.finalTally(), host.lastActionAt(), host.pausedAt(), host.completedAt());
+                    host.schedule(), host.moderationChats(), host.finalTally(), host.lastActionAt(), host.pausedAt(), host.completedAt());
             case VersusResponse.MainState main -> new VersusResponse.MainState(main.mode(), main.status(),
                     main.lobbyOpen(), main.chatEnabled(), 0, main.currentMatchCode(), main.match(), main.aLive(),
                     main.bLive(), main.aRecentChats(), main.bRecentChats(), main.finalTally());
@@ -211,7 +218,7 @@ public class VersusEventService {
     }
 
     private static final class Subscription {
-        private final UUID id = UUID.randomUUID();
+        private final UUID id;
         private final Viewer viewer;
         private final Instant expires;
         private final SseEmitter emitter = new SseEmitter(0L);
@@ -223,6 +230,7 @@ public class VersusEventService {
         private VersusResponse.State lastState;
 
         private Subscription(Viewer viewer, Instant expires) {
+            this.id = viewer.connectionId();
             this.viewer = viewer;
             this.expires = expires;
         }

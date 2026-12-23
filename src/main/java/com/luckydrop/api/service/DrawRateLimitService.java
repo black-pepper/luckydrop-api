@@ -14,10 +14,12 @@ import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 @Service
 public class DrawRateLimitService {
@@ -27,11 +29,18 @@ public class DrawRateLimitService {
     private static final String X_FORWARDED_FOR = "X-Forwarded-For";
 
     private final SecurityProperties.DrawRateLimit properties;
+    private final SecurityProperties.VersusRateLimit versusProperties;
+    private final Cache<RateLimitKey, Boolean> versusConfirmed;
     private final Cache<RateLimitKey, Bucket> buckets;
     private final Cache<String, Object> consumeLocks;
 
     public DrawRateLimitService(SecurityProperties securityProperties) {
         this.properties = securityProperties.getDrawRateLimit();
+        this.versusProperties = securityProperties.getVersusRateLimit();
+        this.versusConfirmed = Caffeine.newBuilder()
+                .maximumSize(this.properties.getBucketCacheMaxSize())
+                .expireAfterWrite(bucketTtl())
+                .build();
         this.buckets = Caffeine.newBuilder()
                 .maximumSize(this.properties.getBucketCacheMaxSize())
                 .expireAfterAccess(bucketTtl())
@@ -112,6 +121,41 @@ public class DrawRateLimitService {
                         properties.getExecuteIpContentPerMinute()
                 )
         ));
+    }
+
+    public <T> T playVersus(HttpServletRequest request, String contentCode, String invitationCode,
+                            Supplier<T> operation) {
+        if (!versusProperties.isEnabled()) {
+            return operation.get();
+        }
+        String ip = resolveClientIp(request);
+        RateLimitRule invitation = new RateLimitRule(RateLimitType.VERSUS_INVITATION, ip, contentCode,
+                invitationCode, versusProperties.getIpContentInvitationPerMinute());
+        RateLimitKey key = invitation.key();
+        var rules = new ArrayList<>(List.of(
+                new RateLimitRule(RateLimitType.VERSUS_IP, ip, null, null, versusProperties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.VERSUS_CONTENT, ip, contentCode, null, versusProperties.getIpContentPerMinute()),
+                invitation));
+        if (versusConfirmed.getIfPresent(key) == null) {
+            rules.add(new RateLimitRule(RateLimitType.VERSUS_UNCONFIRMED_IP, ip, null, null,
+                    versusProperties.getUnconfirmedIpPerMinute()));
+            rules.add(new RateLimitRule(RateLimitType.VERSUS_UNCONFIRMED_CONTENT, ip, contentCode, null,
+                    versusProperties.getUnconfirmedIpContentPerMinute()));
+        }
+        consumeAll(ip, rules);
+        try {
+            // The cache only selects a rate policy. Every operation still authorizes against the database.
+            T result = operation.get();
+            versusConfirmed.put(key, true);
+            return result;
+        } catch (DrawEventException failure) {
+            switch (failure.getErrorCode()) {
+                case CONTENT_NOT_FOUND, CONTENT_TYPE_INVALID, CODE_NOT_FOUND, CODE_INACTIVE, CODE_EXPIRED ->
+                        versusConfirmed.invalidate(key);
+                default -> { }
+            }
+            throw failure;
+        }
     }
 
     private List<RateLimitRule> commonRules(String clientIp, String contentCode) {
@@ -201,7 +245,12 @@ public class DrawRateLimitService {
         IP,
         IP_CONTENT,
         IP_CONTENT_INVITATION,
-        EXECUTE_IP_CONTENT
+        EXECUTE_IP_CONTENT,
+        VERSUS_IP,
+        VERSUS_CONTENT,
+        VERSUS_INVITATION,
+        VERSUS_UNCONFIRMED_IP,
+        VERSUS_UNCONFIRMED_CONTENT
     }
 
     private record RateLimitKey(

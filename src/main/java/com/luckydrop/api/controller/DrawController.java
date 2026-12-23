@@ -14,6 +14,7 @@ import com.luckydrop.api.service.DrawService;
 import com.luckydrop.api.service.ResultService;
 import com.luckydrop.api.service.RewardService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -23,6 +24,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -61,6 +63,10 @@ public class DrawController {
                                     {"success":false,"message":"존재하지 않는 코드입니다.","errorCode":"CODE_NOT_FOUND"}
                                     """)
                     }))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. 초대 코드 검증 한도 초과. Retry-After 초 후 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = "application/json", schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
     @PostMapping("/verify")
     public ResponseEntity<ApiResponse<InvitationVerifyResponse>> verifyInvitation(
             HttpServletRequest httpServletRequest,

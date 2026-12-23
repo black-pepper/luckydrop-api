@@ -6,6 +6,7 @@ import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
 import com.luckydrop.api.domain.versus.entity.VersusRules.Action;
+import com.luckydrop.api.security.SecurityProperties;
 import com.luckydrop.api.service.VersusEventService;
 import com.luckydrop.api.service.VersusLifecycleJob;
 import com.luckydrop.api.service.VersusQueryService;
@@ -21,6 +22,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
@@ -45,7 +47,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -61,8 +65,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @SpringBootTest(properties = {
         "SUPABASE_ISSUER_URI=http://127.0.0.1:1/auth/v1",
-        "SUPABASE_SERVICE_ROLE_KEY=test-only",
-        "app.security.draw-rate-limit.enabled=false"
+        "SUPABASE_SERVICE_ROLE_KEY=test-only"
 })
 @ActiveProfiles({"develop", "test"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
@@ -96,6 +99,8 @@ class VersusApiIntegrationTest {
     @Autowired private PlatformTransactionManager transactions;
     @Autowired private VersusLifecycleJob job;
     @Autowired private VersusEventService eventService;
+    @Autowired private SecurityProperties security;
+    @MockitoSpyBean(name = "versusEventExecutor") private ThreadPoolTaskExecutor eventExecutor;
     @MockitoBean private JwtDecoder decoder;
     @MockitoSpyBean private Clock clock;
     @MockitoSpyBean private VersusQueryService queries;
@@ -113,6 +118,219 @@ class VersusApiIntegrationTest {
     @AfterEach
     void disconnect() {
         streams.forEach(AsyncContext::complete);
+    }
+
+    @Test
+    void sharedIpCanVerifyAndPlayAcrossCodesAndTabs() throws Exception {
+        String game = balance();
+        var guests = new ArrayList<Invitation>();
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        for (int i = 0; i < 6; i++) {
+            var guest = invite(game, "Guest");
+            guests.add(guest);
+            verify(game, guest.code());
+            subscribe(game, guest.code(), 200);
+            subscribe(game, guest.code(), 200);
+        }
+        String match = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        for (int i = 0; i < 12; i++) {
+            for (var guest : guests) {
+                vote(game, guest.code(), match, "A", i, UUID.randomUUID().toString(), 200);
+                chat(game, guest.code(), match, UUID.randomUUID().toString(), 200);
+            }
+            now.set(now.get().plusSeconds(3));
+        }
+        for (var guest : guests) {
+            subscribe(game, guest.code(), 200);
+        }
+    }
+
+    @Test
+    void limitsVerificationColdRequestsAndConfirmedPlaySeparatelyFromChatCadence() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        var rate = security.getVersusRateLimit();
+        int cold = rate.getUnconfirmedIpContentPerMinute();
+        int coldIp = rate.getUnconfirmedIpPerMinute();
+        int content = rate.getIpContentPerMinute();
+        int perCode = rate.getIpContentInvitationPerMinute();
+        int total = rate.getIpPerMinute();
+        try {
+            // The legacy /verify limit is independent from all header-based play buckets.
+            for (int i = 0; i < 10; i++) {
+                verify(game, guest.code());
+            }
+            assert429(execute(json(post(PUBLIC + "/" + game + "/verify"),
+                    Map.of("invitationCode", guest.code()))), "RATE_LIMIT_EXCEEDED");
+
+            String match = start(game, guest);
+            rate.setUnconfirmedIpContentPerMinute(1);
+            // Use a fresh content bucket for the cold-budget fixture.
+            String coldGame = balance();
+            String coldState = playerPath(coldGame) + "/state";
+            data(player(get(coldState), freshCode()), 404);
+            assert429(execute(player(get(coldState), freshCode())), "RATE_LIMIT_EXCEEDED");
+
+            var accepted = vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
+            assertThat(accepted.path("voteVersion").asLong()).isEqualTo(1);
+            chat(game, guest.code(), match, UUID.randomUUID().toString(), 200);
+            var cadence = execute(player(json(post(playerPath(game) + "/matches/" + match + "/chats"),
+                    Map.of("requestId", UUID.randomUUID(), "body", "Later")), guest.code()));
+            assert429(cadence, "VERSUS_CHAT_RATE_LIMIT");
+            assertThat(cadence.getResponse().getHeader("Retry-After")).isEqualTo("3");
+            assertThat(body(cadence).path("fieldErrors").path("retryAt").asString()).isEqualTo("2026-07-01T00:00:03Z");
+
+            rate.setIpContentInvitationPerMinute(1);
+            var limitedGuest = invite(game, "Limited");
+            data(player(get(playerPath(game) + "/state"), limitedGuest.code()), 200);
+            var limitedStream = execute(player(get(playerPath(game) + "/events").accept(MediaType.TEXT_EVENT_STREAM),
+                    limitedGuest.code()));
+            assert429(limitedStream, "RATE_LIMIT_EXCEEDED");
+
+            rate.setUnconfirmedIpContentPerMinute(cold);
+            rate.setIpContentInvitationPerMinute(perCode);
+            var whenOtherGame = balance();
+            var other = invite(whenOtherGame, "Other");
+            String otherState = playerPath(whenOtherGame) + "/state";
+            String gameState = playerPath(game) + "/state";
+            rate.setUnconfirmedIpPerMinute(1);
+            data(address(player(get(coldState), freshCode()), "192.0.2.50"), 404);
+            assert429(execute(address(player(get(otherState), freshCode()), "192.0.2.50")), "RATE_LIMIT_EXCEEDED");
+            rate.setUnconfirmedIpPerMinute(coldIp);
+
+            rate.setIpContentPerMinute(1);
+            data(address(player(get(gameState), guest.code()), "192.0.2.51"), 200);
+            assert429(execute(address(player(get(gameState), limitedGuest.code()), "192.0.2.51")), "RATE_LIMIT_EXCEEDED");
+            data(address(player(get(otherState), other.code()), "192.0.2.51"), 200);
+            rate.setIpContentPerMinute(content);
+
+            rate.setIpPerMinute(1);
+            data(address(player(get(gameState), guest.code()), "192.0.2.52"), 200);
+            assert429(execute(address(player(get(otherState), other.code()), "192.0.2.52")), "RATE_LIMIT_EXCEEDED");
+        } finally {
+            rate.setUnconfirmedIpContentPerMinute(cold);
+            rate.setUnconfirmedIpPerMinute(coldIp);
+            rate.setIpContentPerMinute(content);
+            rate.setIpContentInvitationPerMinute(perCode);
+            rate.setIpPerMinute(total);
+        }
+    }
+
+    private MockHttpServletRequestBuilder address(MockHttpServletRequestBuilder request, String ip) {
+        return request.with(servlet -> {
+            servlet.setRemoteAddr(ip);
+            return servlet;
+        });
+    }
+
+    private void assert429(MvcResult result, String code) throws Exception {
+        assertThat(result.getResponse().getStatus()).isEqualTo(429);
+        assertThat(body(result).path("errorCode").asString()).isEqualTo(code);
+        assertThat(Integer.parseInt(result.getResponse().getHeader("Retry-After"))).isPositive();
+    }
+
+    @Test
+    void hostCanModerateOpenChatsWithoutSeeingSidesAndReceivesCommittedUpdates() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        String match = start(game, guest);
+        var hostStream = execute(owner(get(managerPath(game) + "/events").accept(MediaType.TEXT_EVENT_STREAM)));
+        var mainStream = execute(owner(get(managerPath(game) + "/main/events").accept(MediaType.TEXT_EVENT_STREAM)));
+        streams.add(hostStream.getRequest().getAsyncContext());
+        streams.add(mainStream.getRequest().getAsyncContext());
+        assertThat(lastEvent(hostStream).path("moderationChats").isEmpty()).isTrue();
+        var playerStream = subscribe(game, guest.code(), 200);
+        assertThat(lastEvent(playerStream).propertyNames()).doesNotContain("moderationChats");
+        var otherOwner = identityToken();
+        data(get(managerPath(game) + "/state").header("Authorization", "Bearer " + otherOwner), 404);
+        vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
+        String chat = chat(game, guest.code(), match, UUID.randomUUID().toString(), 200).path("chatCode").asString();
+        waitFor(() -> lastEvent(hostStream).path("moderationChats").size() == 1);
+        waitFor(() -> lastEvent(mainStream).path("aRecentChats").size() == 1);
+        var hostState = data(owner(get(managerPath(game) + "/state")), 200);
+        assertThat(hostState.propertyNames()).doesNotContain("aLive", "bLive", "aRecentChats", "bRecentChats");
+        var moderation = hostState.path("moderationChats").get(0);
+        assertThat(moderation.propertyNames()).containsExactlyInAnyOrder("chatCode", "nickname", "body", "createdAt");
+        assertThat(lastEvent(hostStream).path("moderationChats").get(0).propertyNames())
+                .containsExactlyInAnyOrder("chatCode", "nickname", "body", "createdAt");
+        assertThat(lastEvent(mainStream).propertyNames()).doesNotContain("moderationChats");
+        assertThat(data(player(get(playerPath(game) + "/state"), guest.code()), 200).propertyNames())
+                .doesNotContain("moderationChats");
+        data(owner(get(managerPath(game) + "/matches/" + match + "/chats").param("side", "A")), 404);
+        var hide = patch(managerPath(game) + "/chats/" + chat);
+        data(json(hide.header("Authorization", "Bearer " + otherOwner), Map.of("hidden", true)), 404);
+        data(owner(patch(managerPath(game) + "/chats/" + chat), Map.of("hidden", true)), 200);
+        waitFor(() -> lastEvent(hostStream).path("moderationChats").isEmpty());
+        waitFor(() -> lastEvent(mainStream).path("aRecentChats").isEmpty());
+    }
+
+    private JsonNode lastEvent(MvcResult stream) throws Exception {
+        var json = stream.getResponse().getContentAsString().lines()
+                .filter(line -> line.startsWith("data:")).reduce((old, latest) -> latest)
+                .map(line -> line.substring(5)).orElse("{}");
+        return mapper.readTree(json);
+    }
+
+    @Test
+    void canceledConnectionsDoNotCountAfterReopenEvenWithDelayedCleanup() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        var old = subscribe(game, guest.code(), 200);
+        var delayed = new ConcurrentLinkedQueue<Runnable>();
+        doAnswer(invocation -> {
+            delayed.add(invocation.getArgument(0));
+            return null;
+        }).when(eventExecutor).execute(any(Runnable.class));
+
+        action(game, Action.CANCEL_LOBBY, 1, null, 200);
+        action(game, Action.OPEN_LOBBY, 2, null, 200);
+        assertThat(asyncCompleted(old)).isFalse();
+        var rejected = execute(owner(post(managerPath(game) + "/actions"),
+                Map.of("action", "START", "expectedControlVersion", 3)));
+        assertThat(rejected.getResponse().getStatus()).isEqualTo(409);
+        assertThat(body(rejected).path("errorCode").asString()).isEqualTo("VERSUS_PARTICIPANT_REQUIRED");
+        var fresh = subscribe(game, guest.code(), 200);
+        for (Runnable refresh; (refresh = delayed.poll()) != null;) {
+            refresh.run();
+        }
+        assertThat(asyncCompleted(old)).isTrue();
+        old.getRequest().getAsyncContext().complete();
+        streams.remove(old.getRequest().getAsyncContext());
+        assertThat(asyncCompleted(fresh)).isFalse();
+        action(game, Action.START, 3, null, 200);
+    }
+
+    @Test
+    void approvalBeforeCancelCannotActivateAnOldPendingSocketAfterSameCodeReenters() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        var blocked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var first = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            Viewer viewer = invocation.getArgument(0);
+            if (viewer.contentCode().equals(game) && first.getAndSet(false)) {
+                blocked.countDown();
+                await(release);
+            }
+            return invocation.callRealMethod();
+        }).when(queries).snapshot(any(Viewer.class), eq(-1L), eq(true));
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            var late = worker.submit(() -> subscribe(game, guest.code(), 409));
+            try {
+                await(blocked);
+                action(game, Action.CANCEL_LOBBY, 1, null, 200);
+                action(game, Action.OPEN_LOBBY, 2, null, 200);
+                action(game, Action.START, 3, null, 409);
+                subscribe(game, guest.code(), 200);
+            } finally {
+                release.countDown();
+            }
+            late.get(5, TimeUnit.SECONDS);
+        }
+        action(game, Action.START, 3, null, 200);
     }
 
     @Test
@@ -501,6 +719,28 @@ class VersusApiIntegrationTest {
         var schemas = openApi.path("components").path("schemas");
         assertThat(schemas.path("InvitationVerifyResponse").path("discriminator").path("mapping").propertyNames())
                 .containsExactlyInAnyOrder("DRAW", "MESSAGE", "VERSUS");
+        assertThat(schemas.path("HostState").path("properties").path("moderationChats")
+                .path("items").path("$ref").asString()).endsWith("/ModerationChat");
+        assertThat(schemas.path("ModerationChat").path("properties").propertyNames())
+                .containsExactlyInAnyOrder("chatCode", "nickname", "body", "createdAt");
+        for (String state : List.of("ParticipantState", "MainState")) {
+            assertThat(schemas.path(state).path("properties").propertyNames()).doesNotContain("moderationChats");
+        }
+        var paths = openApi.path("paths");
+        String participant = PUBLIC + "/{contentCode}/versus";
+        var event = paths.path(participant + "/events").path("get");
+        assertThat(event.path("description").asString()).contains("대기 취소", "snapshot");
+        assertThat(event.path("responses").path("409").path("content").has("application/json")).isTrue();
+        assertThat(event.path("responses").path("200").path("content").has("text/event-stream")).isTrue();
+        var chat = paths.path(participant + "/matches/{matchCode}/chats").path("post").path("responses").path("429");
+        var examples = chat.path("content").path("application/json").path("examples");
+        assertThat(examples.propertyNames()).containsExactlyInAnyOrder("RATE_LIMIT_EXCEEDED", "VERSUS_CHAT_RATE_LIMIT");
+        assertThat(examples.path("VERSUS_CHAT_RATE_LIMIT").path("value").path("fieldErrors").has("retryAt")).isTrue();
+        for (var operation : List.of(event, paths.path(participant + "/state").path("get"),
+                paths.path(participant + "/matches/{matchCode}/chats").path("post"),
+                paths.path(PUBLIC + "/{contentCode}/verify").path("post"))) {
+            assertThat(operation.path("responses").path("429").path("headers").has("Retry-After")).isTrue();
+        }
     }
 
     @Test

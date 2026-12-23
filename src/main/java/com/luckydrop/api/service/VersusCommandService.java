@@ -150,7 +150,7 @@ public class VersusCommandService {
     public record Admission(long contentId, long invitationId) {
     }
 
-    public Admission admit(String code, String invitationCode) {
+    public Admission admit(String code, String invitationCode, UUID connectionId) {
         var participant = lockParticipant(code, invitationCode);
         var game = participant.game();
         var invitation = participant.invitation();
@@ -161,6 +161,7 @@ public class VersusCommandService {
         if (!admitted) {
             repository.insert(new VersusAdmission(contentId, invitation.getId()));
         }
+        presence.reserve(connectionId, contentId, invitation.getId(), admitted);
         return new Admission(contentId, invitation.getId());
     }
 
@@ -216,7 +217,8 @@ public class VersusCommandService {
         }
         VersusChat chat = repository.insert(new VersusChat(contentId, match.getId(), invitation.getId(),
                 request.requestId(), vote.getOptionId(), body, now));
-        changed(game, false, invitation.getId());
+        game.changeRevision();
+        events.publishEvent(new VersusChanged(contentId, invitation.getId(), true));
         return chatResponse(chat, game);
     }
 

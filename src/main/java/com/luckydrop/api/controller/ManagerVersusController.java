@@ -44,7 +44,9 @@ public class ManagerVersusController {
     }
 
     @PostMapping("/actions")
-    @Operation(operationId = "controlVersusGame", summary = "VS 게임 진행 조작")
+    @Operation(operationId = "controlVersusGame", summary = "VS 게임 진행 조작",
+            description = "CANCEL_LOBBY는 참여 SSE 입장을 종료한다. 다시 개방한 뒤 새로 SSE에 입장한 참여자가 있어야 "
+                    + "START할 수 있으며, 없으면 409 VERSUS_PARTICIPANT_REQUIRED를 반환한다.")
     public ResponseEntity<ApiResponse<VersusResponse.Control>> control(@PathVariable String contentCode,
             @Valid @RequestBody VersusRequest.Control request) {
         return response(commands.control(contentCode, request));
@@ -66,7 +68,8 @@ public class ManagerVersusController {
     }
 
     @GetMapping("/state")
-    @Operation(operationId = "getVersusHostState", summary = "VS 게임 주최자 상태 조회")
+    @Operation(operationId = "getVersusHostState", summary = "VS 게임 주최자 상태 조회",
+            description = "moderationChats에 현재 열린 대결의 숨기지 않은 최근 채팅을 최대 100건 제공한다.")
     public ResponseEntity<ApiResponse<VersusResponse.HostState>> state(@PathVariable String contentCode) {
         lifecycle.reconcile(contentCode);
         return response(queries.host(contentCode));
@@ -96,7 +99,8 @@ public class ManagerVersusController {
 
     @GetMapping(value = "/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(operationId = "subscribeVersusHost", summary = "VS 게임 주최자 상태 SSE 구독",
-            description = "최초 snapshot과 이후 state 이벤트는 주최자 상태 스키마를 사용한다.")
+            description = "최초 snapshot과 이후 state 이벤트는 주최자 상태 스키마를 사용한다. "
+                    + "현재 열린 대결의 채팅 등록과 숨김은 moderationChats에 반영한다.")
     public ResponseEntity<SseEmitter> events(@PathVariable String contentCode, Authentication authentication) {
         return stream(events.manager(contentCode, Screen.HOST, authentication));
     }

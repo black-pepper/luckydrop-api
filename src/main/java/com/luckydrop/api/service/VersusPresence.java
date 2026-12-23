@@ -10,13 +10,30 @@ import java.util.stream.Collectors;
 
 @Component
 public class VersusPresence {
-    private record Participant(long contentId, long invitationId) {
+    private record Participant(long contentId, long invitationId, boolean connected) {
     }
 
     private final Map<UUID, Participant> connections = new ConcurrentHashMap<>();
 
-    void connect(UUID connectionId, long contentId, long invitationId) {
-        connections.put(connectionId, new Participant(contentId, invitationId));
+    // Called under the game row lock. A missing durable admission means the prior entry ended.
+    void reserve(UUID connectionId, long contentId, long invitationId, boolean alreadyAdmitted) {
+        if (!alreadyAdmitted) {
+            connections.forEach((id, entry) -> {
+                if (entry.contentId == contentId && entry.invitationId == invitationId) {
+                    connections.remove(id);
+                }
+            });
+        }
+        connections.put(connectionId, new Participant(contentId, invitationId, false));
+    }
+
+    boolean registered(UUID connectionId) {
+        return connections.containsKey(connectionId);
+    }
+
+    boolean connect(UUID connectionId) {
+        return connections.computeIfPresent(connectionId, (id, entry) ->
+                new Participant(entry.contentId, entry.invitationId, true)) != null;
     }
 
     void disconnect(UUID connectionId) {
@@ -24,7 +41,7 @@ public class VersusPresence {
     }
 
     Set<Long> participants(long contentId) {
-        return connections.values().stream().filter(participant -> participant.contentId == contentId)
+        return connections.values().stream().filter(participant -> participant.contentId == contentId && participant.connected)
                 .map(Participant::invitationId).collect(Collectors.toSet());
     }
 }

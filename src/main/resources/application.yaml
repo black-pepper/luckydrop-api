@@ -47,6 +47,13 @@ app:
       ip-content-per-minute: 30
       ip-content-invitation-per-minute: 10
       execute-ip-content-per-minute: 10
+    versus-rate-limit:
+      enabled: true
+      ip-per-minute: 2400
+      ip-content-per-minute: 1800
+      ip-content-invitation-per-minute: 180
+      unconfirmed-ip-per-minute: 240
+      unconfirmed-ip-content-per-minute: 120
     public-paths:
       - /error
       - /actuator/health

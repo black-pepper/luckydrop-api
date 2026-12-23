@@ -108,6 +108,7 @@ public class VersusRepository {
         return !invitationIds.isEmpty() && em.createQuery("""
                 select 1 from InvitationCode i where i.content.id = :contentId and i.id in :ids
                 and i.active = true and (i.expiresAt is null or i.expiresAt > :now)
+                and exists (select 1 from VersusAdmission a where a.contentId = :contentId and a.invitationId = i.id)
                 """, Integer.class).setParameter("contentId", contentId).setParameter("ids", invitationIds)
                 .setParameter("now", now).setMaxResults(1).getResultList().size() == 1;
     }
@@ -137,6 +138,12 @@ public class VersusRepository {
             query.setParameter("before", before);
         }
         return query.getResultList();
+    }
+
+    public List<VersusChat> moderationChats(long matchId, int limit) {
+        return em.createQuery("""
+                from VersusChat where matchId = :id and hiddenAt is null order by id desc
+                """, VersusChat.class).setParameter("id", matchId).setMaxResults(limit).getResultList();
     }
 
     public record Nickname(Side side, String name) {

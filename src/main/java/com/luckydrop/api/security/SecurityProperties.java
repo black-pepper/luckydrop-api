@@ -15,6 +15,7 @@ public class SecurityProperties {
 
     private final Cors cors = new Cors();
     private final DrawRateLimit drawRateLimit = new DrawRateLimit();
+    private final VersusRateLimit versusRateLimit = new VersusRateLimit();
     private final Jwt jwt = new Jwt();
     private final Supabase supabase = new Supabase();
     private List<String> publicPaths = new ArrayList<>();
@@ -36,6 +37,17 @@ public class SecurityProperties {
         private int ipContentPerMinute = 30;
         private int ipContentInvitationPerMinute = 10;
         private int executeIpContentPerMinute = 10;
+    }
+
+    @Getter
+    @Setter
+    public static class VersusRateLimit {
+        private boolean enabled = true;
+        private int ipPerMinute = 2400;
+        private int ipContentPerMinute = 1800;
+        private int ipContentInvitationPerMinute = 180;
+        private int unconfirmedIpPerMinute = 240;
+        private int unconfirmedIpContentPerMinute = 120;
     }
 
     @Getter
