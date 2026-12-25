@@ -48,22 +48,23 @@ public class VersusEventService {
     public SseEmitter manager(String code, Screen screen, Authentication authentication) {
         lifecycle.reconcile(code);
         Instant expires = authentication instanceof JwtAuthenticationToken jwt ? jwt.getToken().getExpiresAt() : null;
-        return subscribe(queries.managerViewer(code, screen), expires);
+        return subscribe(queries.managerViewer(code, screen), expires, null);
     }
 
     public SseEmitter participant(String code, String invitationCode) {
         lifecycle.reconcile(code);
         UUID connectionId = UUID.randomUUID();
         try {
-            var admitted = commands.admit(code, invitationCode, connectionId);
-            return subscribe(new Viewer(code, admitted.contentId(), Screen.PARTICIPANT, admitted.invitationId(), connectionId), null);
+            var admitted = commands.reserveAdmission(code, invitationCode, connectionId);
+            return subscribe(new Viewer(code, admitted.contentId(), Screen.PARTICIPANT, admitted.invitationId(), connectionId),
+                    null, invitationCode);
         } catch (RuntimeException failure) {
             presence.disconnect(connectionId);
             throw failure;
         }
     }
 
-    private SseEmitter subscribe(Viewer viewer, Instant expires) {
+    private SseEmitter subscribe(Viewer viewer, Instant expires, String invitationCode) {
         var sub = new Subscription(viewer, expires);
         connections.put(sub.id, sub);
         sub.emitter.onCompletion(() -> remove(sub));
@@ -71,17 +72,19 @@ public class VersusEventService {
         sub.emitter.onError(error -> remove(sub));
         try {
             requireToken(sub);
-            var snapshot = queries.snapshot(viewer, -1, true);
+            boolean participant = viewer.screen() == Screen.PARTICIPANT;
+            var snapshot = participant ? queries.initialParticipantSnapshot(viewer) : queries.snapshot(viewer, -1, true);
             if (snapshot.complete()) {
                 throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
             }
-            if (queries.snapshot(viewer, snapshot.revision(), false).complete()) {
+            if (!participant && queries.snapshot(viewer, snapshot.revision(), false).complete()) {
                 throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
             }
             requireToken(sub);
             sendState(sub, "snapshot", snapshot.state());
-            if (viewer.screen() == Screen.PARTICIPANT && !presence.connect(sub.id)) {
-                throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
+            if (participant) {
+                // MVC buffers sends until it installs the response handler after this method returns.
+                commands.confirmAdmission(viewer.contentCode(), invitationCode, sub.id);
             }
             sub.initialized = true;
             if (sub.pending.get()) {

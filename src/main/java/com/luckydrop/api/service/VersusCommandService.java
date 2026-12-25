@@ -103,6 +103,7 @@ public class VersusCommandService {
                 require(game.getStatus() == Status.READY && game.isLobbyOpen());
                 game.lobby(false);
                 repository.deleteAdmissions(game.getContentId());
+                presence.cancelOnCommit(game.getContentId());
             }
             case START -> start(game, now);
             case CLOSE -> {
@@ -160,19 +161,30 @@ public class VersusCommandService {
     public record Admission(long contentId, long invitationId) {
     }
 
-    public Admission admit(String code, String invitationCode, UUID connectionId) {
+    public Admission reserveAdmission(String code, String invitationCode, UUID connectionId) {
         var participant = lockParticipant(code, invitationCode);
-        var game = participant.game();
-        var invitation = participant.invitation();
-        long contentId = game.getContentId();
-        boolean admitted = repository.admitted(contentId, invitation.getId());
+        long contentId = participant.game().getContentId();
+        long invitationId = participant.invitation().getId();
+        requireAdmissionAllowed(participant.game(), repository.admitted(contentId, invitationId));
+        presence.reserve(connectionId, contentId, invitationId);
+        return new Admission(contentId, invitationId);
+    }
+
+    public void confirmAdmission(String code, String invitationCode, UUID connectionId) {
+        var participant = lockParticipant(code, invitationCode);
+        long contentId = participant.game().getContentId();
+        long invitationId = participant.invitation().getId();
+        boolean admitted = repository.admitted(contentId, invitationId);
+        requireAdmissionAllowed(participant.game(), admitted);
+        require(presence.activateOnCommit(connectionId, contentId, invitationId));
+        if (!admitted) {
+            repository.insert(new VersusAdmission(contentId, invitationId));
+        }
+    }
+
+    private void requireAdmissionAllowed(VersusGame game, boolean admitted) {
         require(game.getStatus() == Status.IN_PROGRESS || (game.getStatus() == Status.READY && game.isLobbyOpen())
                 || (game.getStatus() == Status.PAUSED && admitted));
-        if (!admitted) {
-            repository.insert(new VersusAdmission(contentId, invitation.getId()));
-        }
-        presence.reserve(connectionId, contentId, invitation.getId(), admitted);
-        return new Admission(contentId, invitation.getId());
     }
 
     public VersusResponse.Vote vote(String code, String invitationCode, UUID matchCode, VersusRequest.Vote request) {

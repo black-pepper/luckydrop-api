@@ -93,12 +93,21 @@ public class VersusQueryService {
     }
 
     public Snapshot snapshot(Viewer viewer, long seenRevision, boolean refresh) {
+        return snapshot(viewer, seenRevision, refresh, false);
+    }
+
+    public Snapshot initialParticipantSnapshot(Viewer viewer) {
+        return snapshot(viewer, -1, true, true);
+    }
+
+    private Snapshot snapshot(Viewer viewer, long seenRevision, boolean refresh, boolean pendingAdmission) {
         var content = access.content(viewer.contentCode(), false);
         var game = access.game(content, false);
         InvitationCode invitation = null;
         if (viewer.screen() == Screen.PARTICIPANT) {
             invitation = access.invitation(content, viewer.viewerId(), now());
-            if (!presence.registered(viewer.connectionId()) || !repository.admitted(game.getContentId(), invitation.getId())
+            if (!presence.registered(viewer.connectionId())
+                    || (!pendingAdmission && !repository.admitted(game.getContentId(), invitation.getId()))
                     || (game.getStatus() != Status.COMPLETED && !canEnter(game, invitation))) {
                 throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
             }

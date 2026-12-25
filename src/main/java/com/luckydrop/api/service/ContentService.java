@@ -4,6 +4,7 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
 import com.luckydrop.api.domain.message.entity.SubmissionStatus;
@@ -27,12 +28,12 @@ public class ContentService {
     private final VersusLifecycleService versusLifecycle;
 
     public InvitationVerifyResponse verifyInvitation(
-            String contentCode, String invitationCode, Consumer<String> checkInvitationBudget) {
+            String contentCode, String invitationCode, Consumer<ContentType> onTypeResolved) {
         var type = contentRepository.findActiveTypeByCode(contentCode);
-        checkInvitationBudget.accept(invitationCode);
         if (type.isEmpty()) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
+        onTypeResolved.accept(type.get());
         return switch (type.get()) {
             case MESSAGE -> new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode));
             case DRAW, QUIZ -> new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));

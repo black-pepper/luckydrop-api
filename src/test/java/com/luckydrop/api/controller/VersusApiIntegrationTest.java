@@ -1,11 +1,15 @@
 package com.luckydrop.api.controller;
 
+import com.luckydrop.api.common.exception.DrawEventException;
+import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.invitationcode.repository.InvitationCodeRepository;
+import com.luckydrop.api.domain.versus.entity.VersusAdmission;
 import com.luckydrop.api.domain.versus.entity.VersusRules.Action;
+import com.luckydrop.api.domain.versus.repository.VersusRepository;
 import com.luckydrop.api.security.SecurityProperties;
 import com.luckydrop.api.service.VersusEventService;
 import com.luckydrop.api.service.VersusLifecycleJob;
@@ -15,6 +19,7 @@ import jakarta.servlet.AsyncContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,6 +39,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -58,8 +65,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
@@ -94,7 +101,7 @@ class VersusApiIntegrationTest {
     @Autowired private MockMvc mvc;
     @Autowired private ObjectMapper mapper;
     @Autowired private JdbcTemplate jdbc;
-    @Autowired private ContentRepository contentRepository;
+    @MockitoSpyBean private ContentRepository contentRepository;
     @Autowired private InvitationCodeRepository invitationRepository;
     @Autowired private PlatformTransactionManager transactions;
     @Autowired private VersusLifecycleJob job;
@@ -104,6 +111,7 @@ class VersusApiIntegrationTest {
     @MockitoBean private JwtDecoder decoder;
     @MockitoSpyBean private Clock clock;
     @MockitoSpyBean private VersusQueryService queries;
+    @MockitoSpyBean private VersusRepository versusRepository;
 
     private final AtomicReference<Instant> now = new AtomicReference<>(START);
     private final List<AsyncContext> streams = new ArrayList<>();
@@ -142,6 +150,114 @@ class VersusApiIntegrationTest {
         }
         for (var guest : guests) {
             subscribe(game, guest.code(), 200);
+        }
+    }
+
+    @Test
+    void sameIpCanLoadDetailVerifyAndEnterWithTwentyFiveCodes() throws Exception {
+        String game = balance();
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        for (int i = 0; i < 25; i++) {
+            var guest = invite(game, "Guest");
+            assertThat(data(get(PUBLIC + "/" + game), 200).path("type").asString()).isEqualTo("VERSUS");
+            verify(game, guest.code());
+            var stream = subscribe(game, guest.code(), 200);
+            assertThat(stream.getResponse().getContentAsString()).contains("event:snapshot");
+        }
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(25);
+        action(game, Action.START, 2, null, 200);
+    }
+
+    @Test
+    void detailAndVerificationUseIndependentBucketsWithSharedIpLimit() throws Exception {
+        String game = balance();
+        String path = PUBLIC + "/" + game;
+        var guests = List.of(invite(game, "First"), invite(game, "Second"),
+                invite(game, "Third"), invite(game, "Fourth"));
+        Mockito.clearInvocations(contentRepository);
+        var limits = security.getDrawRateLimit();
+        var oldWindow = limits.getWindow();
+        try {
+            // Freeze refill over this test's duration while retaining production bucket capacities.
+            limits.setWindow(Duration.ofDays(1));
+            String ip = "192.0.2.71";
+            for (int i = 0; i < 60; i++) {
+                data(address(get(path), ip), 200);
+            }
+            assert429(execute(address(get(path), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(60)).findByCodeWithUser(game);
+            Mockito.verify(contentRepository, times(0)).findActiveTypeByCode(game);
+
+            for (int i = 0; i < 30; i++) {
+                data(address(json(post(path + "/verify"),
+                        Map.of("invitationCode", guests.get(i / 10).code())), ip), 200);
+                if (i == 9) {
+                    assert429(execute(address(json(post(path + "/verify"),
+                            Map.of("invitationCode", guests.getFirst().code())), ip)), "RATE_LIMIT_EXCEEDED");
+                }
+            }
+            assert429(execute(address(json(post(path + "/verify"),
+                    Map.of("invitationCode", guests.getLast().code())), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(30)).findActiveTypeByCode(game);
+            for (int i = 0; i < 30; i++) {
+                data(address(get(PUBLIC + "/missing-" + i), ip), 404);
+            }
+            assert429(execute(address(get(PUBLIC + "/ip-budget-exhausted"), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(0)).findByCodeWithUser("ip-budget-exhausted");
+
+            String reverseIp = "192.0.2.72";
+            for (int i = 0; i < 30; i++) {
+                data(address(json(post(path + "/verify"),
+                        Map.of("invitationCode", guests.get(i / 10).code())), reverseIp), 200);
+            }
+            data(address(get(path), reverseIp), 200);
+        } finally {
+            limits.setWindow(oldWindow);
+        }
+    }
+
+    @Test
+    void unclassifiedAndLegacyDetailAreBoundedBeforeLookup() throws Exception {
+        var limits = security.getDrawRateLimit();
+        var oldWindow = limits.getWindow();
+        try {
+            limits.setWindow(Duration.ofDays(1));
+            String missing = "unknown-detail";
+            String missingPath = PUBLIC + "/" + missing;
+            for (int i = 0; i < 15; i++) {
+                data(address(get(missingPath), "192.0.2.73"), 404);
+                data(address(json(post(missingPath + "/verify"),
+                        Map.of("invitationCode", freshCode())), "192.0.2.73"), 404);
+            }
+            assert429(execute(address(get(missingPath), "192.0.2.73")), "RATE_LIMIT_EXCEEDED");
+            assert429(execute(address(json(post(missingPath + "/verify"),
+                    Map.of("invitationCode", freshCode())), "192.0.2.73")), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(15)).findByCodeWithUser(missing);
+            Mockito.verify(contentRepository, times(15)).findActiveTypeByCode(missing);
+
+            for (String type : List.of("DRAW", "MESSAGE", "QUIZ")) {
+                String code = data(owner(post(MANAGE), Map.of("type", type.equals("QUIZ") ? "DRAW" : type,
+                        "title", "Legacy")), 200).path("code").asString();
+                var guest = invite(code, "Guest");
+                if (type.equals("QUIZ")) {
+                    jdbc.update("update contents set type = 'QUIZ' where code = ?", code);
+                }
+                String path = PUBLIC + "/" + code;
+                var verification = execute(address(json(post(path + "/verify"),
+                        Map.of("invitationCode", guest.code())), "192.0.2.74"));
+                assertThat(verification.getResponse().getStatus()).isEqualTo(type.equals("QUIZ") ? 400 : 200);
+                if (type.equals("QUIZ")) {
+                    assertThat(body(verification).path("errorCode").asString()).isEqualTo("CONTENT_TYPE_INVALID");
+                }
+                Mockito.clearInvocations(contentRepository);
+                for (int i = 0; i < 29; i++) {
+                    data(address(get(path), "192.0.2.74"), 200);
+                }
+                assert429(execute(address(get(path), "192.0.2.74")), "RATE_LIMIT_EXCEEDED");
+                Mockito.verify(contentRepository, times(29)).findByCodeWithUser(code);
+            }
+        } finally {
+            limits.setWindow(oldWindow);
         }
     }
 
@@ -302,6 +418,99 @@ class VersusApiIntegrationTest {
     }
 
     @Test
+    void failedFirstSnapshotNeverAdmitsAndFailedReconnectPreservesSuccessfulAdmission() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        var fail = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            if (fail.get()) {
+                throw new DrawEventException(ErrorCode.RETRYABLE_ERROR);
+            }
+            return invocation.callRealMethod();
+        }).when(queries).initialParticipantSnapshot(any(Viewer.class));
+
+        subscribe(game, guest.code(), 503);
+        assertThat(countFor(game, "versus_admissions")).isZero();
+        action(game, Action.START, 2, null, 409);
+        fail.set(false);
+        var stream = subscribe(game, guest.code(), 200);
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(1);
+        fail.set(true);
+        subscribe(game, guest.code(), 503);
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(1);
+        action(game, Action.START, 2, null, 200);
+        action(game, Action.PAUSE, 3, null, 200);
+        var context = stream.getRequest().getAsyncContext();
+        streams.remove(context);
+        context.complete();
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(1);
+        fail.set(false);
+        subscribe(game, guest.code(), 200);
+        action(game, Action.RESUME, 4, null, 200);
+    }
+
+    @Test
+    void failedAdmissionCommitLeavesNoRowOrActiveParticipant() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        var first = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            if (first.getAndSet(false)) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void beforeCommit(boolean readOnly) {
+                        throw new DrawEventException(ErrorCode.RETRYABLE_ERROR);
+                    }
+                });
+            }
+            return result;
+        }).when(versusRepository).insert(any(VersusAdmission.class));
+
+        subscribe(game, guest.code(), 503);
+        assertThat(countFor(game, "versus_admissions")).isZero();
+        action(game, Action.START, 2, null, 409);
+        subscribe(game, guest.code(), 200);
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(1);
+        action(game, Action.START, 2, null, 200);
+    }
+
+    @Test
+    void concurrentTabsCanIndependentlyConfirmAndFailureOnlyClosesItsOwnConnection() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        var read = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var first = new AtomicBoolean(true);
+        doAnswer(invocation -> {
+            if (first.getAndSet(false)) {
+                invocation.callRealMethod();
+                read.countDown();
+                await(release);
+                throw new DrawEventException(ErrorCode.RETRYABLE_ERROR);
+            }
+            return invocation.callRealMethod();
+        }).when(queries).initialParticipantSnapshot(any(Viewer.class));
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            var failed = worker.submit(() -> subscribe(game, guest.code(), 503));
+            try {
+                await(read);
+                assertThat(countFor(game, "versus_admissions")).isZero();
+                action(game, Action.START, 2, null, 409);
+                subscribe(game, guest.code(), 200);
+            } finally {
+                release.countDown();
+            }
+            failed.get(5, TimeUnit.SECONDS);
+        }
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(1);
+        action(game, Action.START, 2, null, 200);
+    }
+
+    @Test
     void approvalBeforeCancelCannotActivateAnOldPendingSocketAfterSameCodeReenters() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
@@ -311,16 +520,18 @@ class VersusApiIntegrationTest {
         var first = new AtomicBoolean(true);
         doAnswer(invocation -> {
             Viewer viewer = invocation.getArgument(0);
+            Object snapshot = invocation.callRealMethod();
             if (viewer.contentCode().equals(game) && first.getAndSet(false)) {
                 blocked.countDown();
                 await(release);
             }
-            return invocation.callRealMethod();
-        }).when(queries).snapshot(any(Viewer.class), eq(-1L), eq(true));
+            return snapshot;
+        }).when(queries).initialParticipantSnapshot(any(Viewer.class));
         try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
             var late = worker.submit(() -> subscribe(game, guest.code(), 409));
             try {
                 await(blocked);
+                assertThat(countFor(game, "versus_admissions")).isZero();
                 action(game, Action.CANCEL_LOBBY, 2, null, 200);
                 action(game, Action.OPEN_LOBBY, 3, null, 200);
                 action(game, Action.START, 4, null, 409);
@@ -653,7 +864,7 @@ class VersusApiIntegrationTest {
             initialRead.countDown();
             await(finishInitialization);
             return snapshot;
-        }).when(queries).snapshot(any(Viewer.class), eq(-1L), eq(true));
+        }).when(queries).initialParticipantSnapshot(any(Viewer.class));
 
         MvcResult stream;
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -847,7 +1058,8 @@ class VersusApiIntegrationTest {
         assertThat(examples.path("VERSUS_CHAT_RATE_LIMIT").path("value").path("fieldErrors").has("retryAt")).isTrue();
         for (var operation : List.of(event, paths.path(participant + "/state").path("get"),
                 paths.path(participant + "/matches/{matchCode}/chats").path("post"),
-                paths.path(PUBLIC + "/{contentCode}/verify").path("post"))) {
+                paths.path(PUBLIC + "/{contentCode}/verify").path("post"),
+                paths.path(PUBLIC + "/{contentCode}").path("get"))) {
             assertThat(operation.path("responses").path("429").path("headers").has("Retry-After")).isTrue();
         }
     }

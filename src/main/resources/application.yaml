@@ -45,6 +45,7 @@ app:
       bucket-cache-max-size: 100000
       ip-per-minute: 120
       ip-content-per-minute: 30
+      versus-detail-ip-content-per-minute: 60
       ip-content-invitation-per-minute: 10
       execute-ip-content-per-minute: 10
     versus-rate-limit:

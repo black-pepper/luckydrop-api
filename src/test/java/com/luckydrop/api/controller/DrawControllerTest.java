@@ -100,13 +100,12 @@ class DrawControllerTest {
                 .andExpect(jsonPath("$.success").value(true));
 
         var order = inOrder(drawRateLimitService, contentRepository, codeService);
-        order.verify(drawRateLimitService).checkContentLookupBudget(any(HttpServletRequest.class), eq("CONTENT-001"));
-        order.verify(contentRepository).findActiveTypeByCode("CONTENT-001");
-        order.verify(drawRateLimitService).checkInvitationCodeRequest(
+        order.verify(drawRateLimitService).checkVerificationRequest(
                 any(HttpServletRequest.class),
                 eq("CONTENT-001"),
                 eq("INVITE-001")
         );
+        order.verify(contentRepository).findActiveTypeByCode("CONTENT-001");
         order.verify(codeService).verifyCode("CONTENT-001", "INVITE-001");
     }
 
