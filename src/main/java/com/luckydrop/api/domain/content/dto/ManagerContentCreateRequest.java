@@ -29,7 +29,7 @@ public class ManagerContentCreateRequest {
     private OffsetDateTime endAt;
 
     @Valid
-    @Schema(description = "BALANCE는 모드만 입력한다. WORLD_CUP은 후보 이름도 입력한다.",
+    @Schema(description = "VS 콘텐츠는 모드만 입력한다. 질문과 후보는 생성 후 VS 설정에서 저장한다.",
             example = "{\"mode\":\"BALANCE\"}")
     private VersusRequest.CreateConfig detail;
 }

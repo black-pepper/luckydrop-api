@@ -18,9 +18,7 @@ public final class VersusRequest {
     public record Question(String question, String a, String b) {
     }
 
-    public record CreateConfig(@NotNull Mode mode,
-                               @Schema(description = "WORLD_CUP을 생성할 때 필요한 후보 이름")
-                               List<String> candidates) {
+    public record CreateConfig(@NotNull Mode mode) {
     }
 
     public record ConfigUpdate(@NotNull @PositiveOrZero Long expectedControlVersion,

@@ -42,12 +42,7 @@ public class VersusCommandService {
         if (config == null || config.mode() == null) {
             throw new FieldValidationException("detail", "VS 게임 모드를 입력해 주세요.");
         }
-        var game = repository.insert(new VersusGame(content.getId(), config.mode()));
-        if (game.getMode() == Mode.WORLD_CUP) {
-            saveCandidates(game.getContentId(), config.candidates());
-        } else if (config.candidates() != null) {
-            throw new FieldValidationException("candidates", "밸런스 게임 생성에는 후보를 입력할 수 없습니다.");
-        }
+        repository.insert(new VersusGame(content.getId(), config.mode()));
     }
 
     public VersusResponse.Config updateConfiguration(String code, VersusRequest.ConfigUpdate request) {
@@ -101,7 +96,7 @@ public class VersusCommandService {
         switch (request.action()) {
             case OPEN_LOBBY -> {
                 requireEditable(game);
-                requireConfiguredBalance(game);
+                requireConfigured(game);
                 game.lobby(true);
             }
             case CANCEL_LOBBY -> {
@@ -275,13 +270,16 @@ public class VersusCommandService {
         }
     }
 
-    private void requireConfiguredBalance(VersusGame game) {
-        require(game.getMode() != Mode.BALANCE || repository.hasQuestions(game.getContentId()));
+    private void requireConfigured(VersusGame game) {
+        require(switch (game.getMode()) {
+            case BALANCE -> repository.hasQuestions(game.getContentId());
+            case WORLD_CUP -> repository.hasEnoughCandidates(game.getContentId());
+        });
     }
 
     private void start(VersusGame game, OffsetDateTime now) {
         require(game.getStatus() == Status.READY && game.isLobbyOpen());
-        requireConfiguredBalance(game);
+        requireConfigured(game);
         long id = game.getContentId();
         if (!repository.hasValidParticipant(id, presence.participants(id), now)) {
             throw new DrawEventException(ErrorCode.VERSUS_PARTICIPANT_REQUIRED);

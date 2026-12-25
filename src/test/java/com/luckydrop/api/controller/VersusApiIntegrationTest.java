@@ -388,7 +388,7 @@ class VersusApiIntegrationTest {
     }
 
     @Test
-    void ignoresLegacyQuestionsAtCreationAndKeepsWorldCupCandidateValidation() throws Exception {
+    void ignoresLegacyQuestionsAtBalanceCreation() throws Exception {
         String game = newBalance(Map.of("mode", "BALANCE", "questions",
                 List.of(Map.of("question", "Ignored", "a", "Left", "b", "Right"))));
         var config = data(owner(get(managerPath(game) + "/config")), 200);
@@ -397,16 +397,45 @@ class VersusApiIntegrationTest {
         assertThat(countFor(game, "versus_matches")).isZero();
         assertThat(countFor(game, "versus_options")).isZero();
         assertThat(countFor(game, "versus_match_options")).isZero();
+    }
 
-        String invalidTitle = "Invalid cup " + UUID.randomUUID();
-        for (var detail : List.of(Map.of("mode", "WORLD_CUP"),
-                Map.of("mode", "WORLD_CUP", "candidates", List.of("Only one")),
-                Map.of("mode", "WORLD_CUP", "candidates", List.of("First", " ")))) {
-            var denied = execute(owner(post(MANAGE), Map.of("type", "VERSUS", "title", invalidTitle, "detail", detail)));
+    @Test
+    void createsWorldCupWithoutCandidatesAndRequiresConfigurationBeforePlay() throws Exception {
+        String game = newWorldCup(Map.of("mode", "WORLD_CUP"));
+        var manager = managerPath(game);
+        var empty = data(owner(get(manager + "/config")), 200);
+        assertThat(empty.path("mode").asString()).isEqualTo("WORLD_CUP");
+        assertThat(empty.path("candidates").isArray()).isTrue();
+        assertThat(empty.path("candidates").size()).isZero();
+        assertThat(empty.path("controlVersion").asLong()).isZero();
+
+        for (var candidates : List.of(List.<String>of(), List.of("Only one"), List.of("First", " "))) {
+            var denied = execute(owner(put(manager + "/config"), Map.of("mode", "WORLD_CUP",
+                    "expectedControlVersion", 0, "candidates", candidates)));
             assertThat(denied.getResponse().getStatus()).isEqualTo(400);
             assertThat(body(denied).path("errorCode").asString()).isEqualTo("VALIDATION_FAILED");
         }
-        assertThat(jdbc.queryForObject("select count(*) from contents where title = ?", Long.class, invalidTitle)).isZero();
+        for (Action action : List.of(Action.OPEN_LOBBY, Action.START)) {
+            var denied = execute(owner(post(manager + "/actions"),
+                    Map.of("action", action.name(), "expectedControlVersion", 0)));
+            assertThat(denied.getResponse().getStatus()).isEqualTo(409);
+            assertThat(body(denied).path("errorCode").asString()).isEqualTo("VERSUS_CONFLICT");
+        }
+        var state = data(owner(get(manager + "/state")), 200);
+        assertThat(state.path("status").asString()).isEqualTo("READY");
+        assertThat(state.path("lobbyOpen").asBoolean()).isFalse();
+        assertThat(state.path("controlVersion").asLong()).isZero();
+        assertThat(countFor(game, "versus_options")).isZero();
+        assertThat(countFor(game, "versus_matches")).isZero();
+    }
+
+    @Test
+    void ignoresLegacyCandidatesAtWorldCupCreation() throws Exception {
+        String game = newWorldCup(Map.of("mode", "WORLD_CUP", "candidates", List.of("One", "Two")));
+        var config = data(owner(get(managerPath(game) + "/config")), 200);
+        assertThat(config.path("candidates").isArray()).isTrue();
+        assertThat(config.path("candidates").size()).isZero();
+        assertThat(countFor(game, "versus_options")).isZero();
     }
 
     @Test
@@ -720,21 +749,24 @@ class VersusApiIntegrationTest {
 
     @Test
     void persistsWorldCupBracketAndRequiresAWinningVote() throws Exception {
-        String game = data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Cup", "detail",
-                Map.of("mode", "WORLD_CUP", "candidates", List.of("C1", "C1", "C3", "C4", "C5")))), 200)
-                .path("code").asString();
+        String game = newWorldCup(Map.of("mode", "WORLD_CUP"));
+        var candidates = List.of("C1", "C1", "C3", "C4", "C5");
+        var saved = data(owner(put(managerPath(game) + "/config"), Map.of("mode", "WORLD_CUP",
+                "expectedControlVersion", 0, "candidates", candidates)), 200);
+        assertThat(saved.path("controlVersion").asLong()).isEqualTo(1);
+        assertThat(saved.path("candidates").valueStream().map(JsonNode::asString)).containsExactlyElementsOf(candidates);
+        assertThat(data(owner(get(managerPath(game) + "/config")), 200).path("candidates"))
+                .isEqualTo(saved.path("candidates"));
         var guest = invite(game, "Guest");
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
-        subscribe(game, guest.code(), 200);
-        String currentMatch = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        String currentMatch = start(game, guest);
         var schedule = data(owner(get(managerPath(game) + "/state")), 200).path("schedule");
         assertThat(schedule.size()).isEqualTo(7);
         assertThat(schedule).isEqualTo(data(owner(get(managerPath(game) + "/state")), 200).path("schedule"));
         var first = data(player(get(playerPath(game) + "/state"), guest.code()), 200).path("match");
         assertThat(first.path("voteNumber").asInt()).isEqualTo(1);
         assertThat(first.path("voteMatchCount").asInt()).isEqualTo(1);
-        action(game, Action.CLOSE, 2, currentMatch, 409);
-        long version = 2;
+        action(game, Action.CLOSE, 3, currentMatch, 409);
+        long version = 3;
         int nextOrdinal = (first.path("slotNumber").asInt() - 1) % 2;
         for (int i = 0; i < 4; i++) {
             String side = i == 0 && nextOrdinal == 0 ? "B" : "A";
@@ -790,7 +822,7 @@ class VersusApiIntegrationTest {
         var create = schemas.path("ManagerContentCreateRequest").path("properties").path("detail");
         assertThat(create.path("$ref").asString()).endsWith("/CreateConfig");
         assertThat(schemas.path("CreateConfig").path("properties").propertyNames())
-                .containsExactlyInAnyOrder("mode", "candidates");
+                .containsExactly("mode");
         assertThat(create.path("example").path("mode").asString()).isEqualTo("BALANCE");
         assertThat(create.path("example").propertyNames()).containsExactly("mode");
         var paths = openApi.path("paths");
@@ -798,6 +830,8 @@ class VersusApiIntegrationTest {
         var updateConfig = paths.path(config).path("put").path("requestBody").path("content")
                 .path("application/json").path("schema");
         assertThat(updateConfig.path("$ref").asString()).endsWith("/ConfigUpdate");
+        assertThat(schemas.path("ConfigUpdate").path("properties").path("candidates").path("type").asString())
+                .isEqualTo("array");
         assertThat(schemas.path("ConfigUpdate").path("properties").path("questions").path("items")
                 .path("$ref").asString()).endsWith("/Question");
         assertThat(schemas.path("Question").path("properties").propertyNames())
@@ -947,6 +981,11 @@ class VersusApiIntegrationTest {
 
     private String newBalance(Map<String, ?> detail) throws Exception {
         return data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Balance", "detail", detail)),
+                200).path("code").asString();
+    }
+
+    private String newWorldCup(Map<String, ?> detail) throws Exception {
+        return data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Cup", "detail", detail)),
                 200).path("code").asString();
     }
 
