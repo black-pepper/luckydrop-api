@@ -32,7 +32,9 @@ public class ManagerContentController {
 
     private final ManagerContentService managerContentService;
 
-    @Operation(operationId = "createContent", summary = "콘텐츠 생성", description = "제목은 필수이며 설명과 시작·종료 시각은 각각 선택 사항이다.")
+    @Operation(operationId = "createContent", summary = "콘텐츠 생성",
+            description = "제목은 필수이며 설명과 시작·종료 시각은 각각 선택 사항이다. "
+                    + "밸런스 게임은 detail.mode만으로 만들고 VS 설정에서 질문과 좌우 선택지를 저장한다.")
     @PostMapping
     public ResponseEntity<ApiResponse<ManagerContentResponse>> create(
             @RequestBody @Valid ManagerContentCreateRequest request) {

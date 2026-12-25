@@ -31,13 +31,15 @@ public class ManagerVersusController {
     private final VersusEventService events;
 
     @GetMapping("/config")
-    @Operation(operationId = "getVersusConfiguration", summary = "VS 게임 구성 조회")
+    @Operation(operationId = "getVersusConfiguration", summary = "VS 게임 구성 조회",
+            description = "아직 설정하지 않은 밸런스 게임은 questions에 빈 배열을 반환한다.")
     public ResponseEntity<ApiResponse<VersusResponse.Config>> configuration(@PathVariable String contentCode) {
         return response(queries.configuration(contentCode));
     }
 
     @PutMapping("/config")
-    @Operation(operationId = "updateVersusConfiguration", summary = "VS 게임 구성 교체")
+    @Operation(operationId = "updateVersusConfiguration", summary = "VS 게임 구성 교체",
+            description = "밸런스 게임은 질문과 좌우 선택지 한 세트 이상을 저장해야 한다.")
     public ResponseEntity<ApiResponse<VersusResponse.Config>> configure(@PathVariable String contentCode,
             @Valid @RequestBody VersusRequest.ConfigUpdate request) {
         return response(commands.updateConfiguration(contentCode, request));
@@ -46,7 +48,8 @@ public class ManagerVersusController {
     @PostMapping("/actions")
     @Operation(operationId = "controlVersusGame", summary = "VS 게임 진행 조작",
             description = "CANCEL_LOBBY는 참여 SSE 입장을 종료한다. 다시 개방한 뒤 새로 SSE에 입장한 참여자가 있어야 "
-                    + "START할 수 있으며, 없으면 409 VERSUS_PARTICIPANT_REQUIRED를 반환한다.")
+                    + "START할 수 있으며, 없으면 409 VERSUS_PARTICIPANT_REQUIRED를 반환한다. "
+                    + "질문을 설정하지 않은 밸런스 게임은 OPEN_LOBBY와 START에 409 VERSUS_CONFLICT를 반환한다.")
     public ResponseEntity<ApiResponse<VersusResponse.Control>> control(@PathVariable String contentCode,
             @Valid @RequestBody VersusRequest.Control request) {
         return response(commands.control(contentCode, request));

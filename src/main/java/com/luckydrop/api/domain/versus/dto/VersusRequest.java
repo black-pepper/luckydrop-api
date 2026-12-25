@@ -18,16 +18,17 @@ public final class VersusRequest {
     public record Question(String question, String a, String b) {
     }
 
-    public record Config(@NotNull Mode mode,
-                         @Schema(description = "BALANCE 모드의 질문과 좌우 선택지") List<Question> questions,
-                         @Schema(description = "WORLD_CUP 모드의 후보 이름") List<String> candidates) {
+    public record CreateConfig(@NotNull Mode mode,
+                               @Schema(description = "WORLD_CUP을 생성할 때 필요한 후보 이름")
+                               List<String> candidates) {
     }
 
     public record ConfigUpdate(@NotNull @PositiveOrZero Long expectedControlVersion,
-                               @NotNull Mode mode, List<Question> questions, List<String> candidates) {
-        public Config config() {
-            return new Config(mode, questions, candidates);
-        }
+                               @NotNull Mode mode,
+                               @Schema(description = "BALANCE의 질문과 좌우 선택지")
+                               List<Question> questions,
+                               @Schema(description = "WORLD_CUP의 후보 이름")
+                               List<String> candidates) {
     }
 
     public record Control(@NotNull Action action, @NotNull @PositiveOrZero Long expectedControlVersion,

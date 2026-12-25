@@ -44,6 +44,11 @@ public class VersusRepository {
                 .setParameter("id", contentId).getResultList();
     }
 
+    public boolean hasQuestions(long contentId) {
+        return !em.createQuery("select 1 from VersusMatch where contentId = :id and question is not null", Integer.class)
+                .setParameter("id", contentId).setMaxResults(1).getResultList().isEmpty();
+    }
+
     public List<VersusMatch> matches(long contentId) {
         return em.createQuery("from VersusMatch where contentId = :id order by roundNo desc, slotNo", VersusMatch.class)
                 .setParameter("id", contentId).getResultList();

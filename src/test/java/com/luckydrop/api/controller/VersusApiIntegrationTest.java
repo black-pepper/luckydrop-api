@@ -124,7 +124,7 @@ class VersusApiIntegrationTest {
     void sharedIpCanVerifyAndPlayAcrossCodesAndTabs() throws Exception {
         String game = balance();
         var guests = new ArrayList<Invitation>();
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         for (int i = 0; i < 6; i++) {
             var guest = invite(game, "Guest");
             guests.add(guest);
@@ -132,7 +132,7 @@ class VersusApiIntegrationTest {
             subscribe(game, guest.code(), 200);
             subscribe(game, guest.code(), 200);
         }
-        String match = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        String match = action(game, Action.START, 2, null, 200).path("currentMatchCode").asString();
         for (int i = 0; i < 12; i++) {
             for (var guest : guests) {
                 vote(game, guest.code(), match, "A", i, UUID.randomUUID().toString(), 200);
@@ -275,7 +275,7 @@ class VersusApiIntegrationTest {
     void canceledConnectionsDoNotCountAfterReopenEvenWithDelayedCleanup() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         var old = subscribe(game, guest.code(), 200);
         var delayed = new ConcurrentLinkedQueue<Runnable>();
         doAnswer(invocation -> {
@@ -283,11 +283,11 @@ class VersusApiIntegrationTest {
             return null;
         }).when(eventExecutor).execute(any(Runnable.class));
 
-        action(game, Action.CANCEL_LOBBY, 1, null, 200);
-        action(game, Action.OPEN_LOBBY, 2, null, 200);
+        action(game, Action.CANCEL_LOBBY, 2, null, 200);
+        action(game, Action.OPEN_LOBBY, 3, null, 200);
         assertThat(asyncCompleted(old)).isFalse();
         var rejected = execute(owner(post(managerPath(game) + "/actions"),
-                Map.of("action", "START", "expectedControlVersion", 3)));
+                Map.of("action", "START", "expectedControlVersion", 4)));
         assertThat(rejected.getResponse().getStatus()).isEqualTo(409);
         assertThat(body(rejected).path("errorCode").asString()).isEqualTo("VERSUS_PARTICIPANT_REQUIRED");
         var fresh = subscribe(game, guest.code(), 200);
@@ -298,14 +298,14 @@ class VersusApiIntegrationTest {
         old.getRequest().getAsyncContext().complete();
         streams.remove(old.getRequest().getAsyncContext());
         assertThat(asyncCompleted(fresh)).isFalse();
-        action(game, Action.START, 3, null, 200);
+        action(game, Action.START, 4, null, 200);
     }
 
     @Test
     void approvalBeforeCancelCannotActivateAnOldPendingSocketAfterSameCodeReenters() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         var blocked = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var first = new AtomicBoolean(true);
@@ -321,16 +321,16 @@ class VersusApiIntegrationTest {
             var late = worker.submit(() -> subscribe(game, guest.code(), 409));
             try {
                 await(blocked);
-                action(game, Action.CANCEL_LOBBY, 1, null, 200);
-                action(game, Action.OPEN_LOBBY, 2, null, 200);
-                action(game, Action.START, 3, null, 409);
+                action(game, Action.CANCEL_LOBBY, 2, null, 200);
+                action(game, Action.OPEN_LOBBY, 3, null, 200);
+                action(game, Action.START, 4, null, 409);
                 subscribe(game, guest.code(), 200);
             } finally {
                 release.countDown();
             }
             late.get(5, TimeUnit.SECONDS);
         }
-        action(game, Action.START, 3, null, 200);
+        action(game, Action.START, 4, null, 200);
     }
 
     @Test
@@ -354,9 +354,65 @@ class VersusApiIntegrationTest {
     }
 
     @Test
+    void createsBalanceWithoutQuestionsAndRequiresConfigurationBeforePlay() throws Exception {
+        String game = newBalance(Map.of("mode", "BALANCE"));
+        String manager = managerPath(game);
+        var empty = data(owner(get(manager + "/config")), 200);
+        assertThat(empty.path("mode").asString()).isEqualTo("BALANCE");
+        assertThat(empty.path("controlVersion").asLong()).isZero();
+        assertThat(empty.path("questions").isArray()).isTrue();
+        assertThat(empty.path("questions").size()).isZero();
+        assertThat(countFor(game, "versus_matches")).isZero();
+        assertThat(countFor(game, "versus_options")).isZero();
+
+        for (Action action : List.of(Action.OPEN_LOBBY, Action.START)) {
+            var denied = execute(owner(post(manager + "/actions"),
+                    Map.of("action", action.name(), "expectedControlVersion", 0)));
+            assertThat(denied.getResponse().getStatus()).isEqualTo(409);
+            assertThat(body(denied).path("errorCode").asString()).isEqualTo("VERSUS_CONFLICT");
+        }
+        var state = data(owner(get(manager + "/state")), 200);
+        assertThat(state.path("status").asString()).isEqualTo("READY");
+        assertThat(state.path("lobbyOpen").asBoolean()).isFalse();
+        assertThat(state.path("controlVersion").asLong()).isZero();
+
+        data(owner(put(manager + "/config"), Map.of("mode", "BALANCE", "expectedControlVersion", 0,
+                "questions", List.of())), 400);
+        var saved = data(owner(put(manager + "/config"), Map.of("mode", "BALANCE", "expectedControlVersion", 0,
+                "questions", List.of(Map.of("question", "Which?", "a", "Left", "b", "Right")))), 200);
+        assertThat(saved.path("controlVersion").asLong()).isEqualTo(1);
+        assertThat(saved.path("questions").get(0).path("question").asString()).isEqualTo("Which?");
+        String match = start(game, invite(game, "Guest"));
+        assertThat(match).isNotBlank();
+        assertThat(data(owner(get(manager + "/state")), 200).path("status").asString()).isEqualTo("IN_PROGRESS");
+    }
+
+    @Test
+    void ignoresLegacyQuestionsAtCreationAndKeepsWorldCupCandidateValidation() throws Exception {
+        String game = newBalance(Map.of("mode", "BALANCE", "questions",
+                List.of(Map.of("question", "Ignored", "a", "Left", "b", "Right"))));
+        var config = data(owner(get(managerPath(game) + "/config")), 200);
+        assertThat(config.path("questions").isArray()).isTrue();
+        assertThat(config.path("questions").size()).isZero();
+        assertThat(countFor(game, "versus_matches")).isZero();
+        assertThat(countFor(game, "versus_options")).isZero();
+        assertThat(countFor(game, "versus_match_options")).isZero();
+
+        String invalidTitle = "Invalid cup " + UUID.randomUUID();
+        for (var detail : List.of(Map.of("mode", "WORLD_CUP"),
+                Map.of("mode", "WORLD_CUP", "candidates", List.of("Only one")),
+                Map.of("mode", "WORLD_CUP", "candidates", List.of("First", " ")))) {
+            var denied = execute(owner(post(MANAGE), Map.of("type", "VERSUS", "title", invalidTitle, "detail", detail)));
+            assertThat(denied.getResponse().getStatus()).isEqualTo(400);
+            assertThat(body(denied).path("errorCode").asString()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(jdbc.queryForObject("select count(*) from contents where title = ?", Long.class, invalidTitle)).isZero();
+    }
+
+    @Test
     void requiresCompleteConfigurationAndLocksTheDraftAtLobbyOpen() throws Exception {
         data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Missing config")), 400);
-        var content = balance();
+        var content = newBalance(Map.of("mode", "BALANCE"));
         var game = managerPath(content);
         var replacement = Map.of("expectedControlVersion", 0, "mode", "BALANCE",
                 "questions", List.of(Map.of("question", "  New question  ", "a", "  Left ", "b", " Right  ")));
@@ -365,9 +421,14 @@ class VersusApiIntegrationTest {
         data(owner(put(game + "/config"), Map.of("expectedControlVersion", 1, "mode", "WORLD_CUP",
                 "candidates", List.of("One", "Two"))), 400);
         data(owner(put(game + "/config"), Map.of("expectedControlVersion", 1, "mode", "BALANCE",
-                "questions", List.of(Map.of("question", "Invalid", "a", "Left", "b", " Left ")))), 400);
-        assertThat(data(owner(get(game + "/config")), 200).path("questions").get(0)
-                .path("question").asString()).isEqualTo("New question");
+                "questions", List.of(Map.of("question", "Partial", "a", "Left", "b", "Right"),
+                        Map.of("question", "Invalid", "a", "Left", "b", " Left ")))), 400);
+        var retained = data(owner(get(game + "/config")), 200);
+        assertThat(retained.path("controlVersion").asLong()).isEqualTo(1);
+        assertThat(retained.path("questions").size()).isEqualTo(1);
+        assertThat(retained.path("questions").get(0).path("question").asString()).isEqualTo("New question");
+        assertThat(countFor(content, "versus_matches")).isEqualTo(1);
+        assertThat(countFor(content, "versus_options")).isEqualTo(2);
         action(content, Action.OPEN_LOBBY, 1, null, 200);
         data(owner(put(MANAGE + "/" + content), Map.of("title", "Locked title")), 409);
         action(content, Action.CANCEL_LOBBY, 2, null, 200);
@@ -409,12 +470,12 @@ class VersusApiIntegrationTest {
         String game = balance();
         var guest = invite(game, "Guest");
         jdbc.update("delete from versus_match_options where ordinal=1 and content_id=(select id from contents where code=?)", game);
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         subscribe(game, guest.code(), 200);
-        action(game, Action.START, 1, null, 409);
+        action(game, Action.START, 2, null, 409);
         var state = data(owner(get(managerPath(game) + "/state")), 200);
         assertThat(state.path("schedule").get(0).path("phase").asString()).isEqualTo("PENDING");
-        assertThat(state.path("controlVersion").asLong()).isEqualTo(1);
+        assertThat(state.path("controlVersion").asLong()).isEqualTo(2);
     }
 
     @Test
@@ -428,8 +489,8 @@ class VersusApiIntegrationTest {
             now.set(now.get().plusSeconds(3));
         }
         vote(game, guest.code(), match, "B", 1, UUID.randomUUID().toString(), 200);
-        action(game, Action.CLOSE, 2, match, 200);
-        action(game, Action.COMPLETE, 3, null, 200);
+        action(game, Action.CLOSE, 3, match, 200);
+        action(game, Action.COMPLETE, 4, null, 200);
         String path = playerPath(game) + "/matches/" + match + "/chats";
         var first = data(player(get(path).param("side", "A"), guest.code()), 200);
         assertThat(first.path("items").size()).isEqualTo(30);
@@ -448,13 +509,13 @@ class VersusApiIntegrationTest {
         assertThat(verify(game, guest.code()).path("detail").propertyNames())
                 .containsExactlyInAnyOrder("mode", "status", "lobbyOpen", "nickname");
         assertThat(data(player(get(playerPath(game) + "/state"), guest.code()), 200).path("voteVersion").asLong()).isZero();
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
-        action(game, Action.START, 1, null, 409);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        action(game, Action.START, 2, null, 409);
         var first = subscribe(game, guest.code(), 200);
         var second = subscribe(game, guest.code(), 200);
         streams.remove(first.getRequest().getAsyncContext());
         first.getRequest().getAsyncContext().complete();
-        String match = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        String match = action(game, Action.START, 2, null, 200).path("currentMatchCode").asString();
         String voteRequest = UUID.randomUUID().toString();
         vote(game, guest.code(), match, "A", 0, voteRequest, 200);
         vote(game, guest.code(), match, "A", 0, voteRequest, 200);
@@ -488,10 +549,10 @@ class VersusApiIntegrationTest {
         assertThat(main.path("bLive").path("count").asLong()).isEqualTo(1);
         data(owner(delete(MANAGE + "/" + game + "/invitation-codes/" + guest.id())), 200);
         data(player(get(playerPath(game) + "/state"), guest.code()), 404);
-        action(game, Action.CLOSE, 2, match, 200);
+        action(game, Action.CLOSE, 3, match, 200);
         assertThat(voteCount(game)).isZero();
         assertThat(data(owner(get(managerPath(game) + "/main")), 200).path("finalTally").path("bCount").asLong()).isEqualTo(1);
-        action(game, Action.COMPLETE, 3, null, 200);
+        action(game, Action.COMPLETE, 4, null, 200);
         var results = data(player(get(playerPath(game) + "/results"), spectator.code()), 200);
         assertThat(results.path("matches").size()).isEqualTo(1);
         assertThat(results.path("matches").get(0).propertyNames()).doesNotContain("nicknames", "side");
@@ -510,9 +571,9 @@ class VersusApiIntegrationTest {
         String game = balance();
         var guest = invite(game, "Guest");
         var outsider = invite(game, "Outsider");
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         var originalStream = subscribe(game, guest.code(), 200);
-        String match = action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        String match = action(game, Action.START, 2, null, 200).path("currentMatchCode").asString();
         vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
         String chatRequest = UUID.randomUUID().toString();
         chat(game, guest.code(), match, chatRequest, 200);
@@ -555,7 +616,7 @@ class VersusApiIntegrationTest {
     void deliversACommitDuringSubscriptionAndClosesStreamsAfterRevocation() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         CountDownLatch initialRead = new CountDownLatch(1);
         CountDownLatch finishInitialization = new CountDownLatch(1);
         doAnswer(call -> {
@@ -571,7 +632,7 @@ class VersusApiIntegrationTest {
             try {
                 await(initialRead);
                 data(owner(put(managerPath(game) + "/chat-settings"),
-                        Map.of("enabled", false, "expectedControlVersion", 1)), 200);
+                        Map.of("enabled", false, "expectedControlVersion", 2)), 200);
             } finally {
                 finishInitialization.countDown();
             }
@@ -586,7 +647,7 @@ class VersusApiIntegrationTest {
         data(player(get(playerPath(game) + "/state"), guest.code()), 400);
         updateInvitation(game, guest, "Guest", true);
         var newStream = subscribe(game, guest.code(), 200);
-        action(game, Action.START, 2, null, 200);
+        action(game, Action.START, 3, null, 200);
         data(owner(delete(MANAGE + "/" + game)), 200);
         waitFor(() -> asyncCompleted(newStream));
     }
@@ -597,7 +658,7 @@ class VersusApiIntegrationTest {
         String code = freshCode();
         data(owner(post(MANAGE + "/" + game + "/invitation-codes"), Map.of("code", code, "name", "Guest",
                 "expiresAt", START.plusSeconds(5).toString())), 200);
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         var stream = subscribe(game, code, 200);
         jdbc.update("""
                 update versus_games set chat_enabled=false, revision=revision+1
@@ -609,7 +670,7 @@ class VersusApiIntegrationTest {
         now.set(START.plusSeconds(5));
         eventService.heartbeat();
         waitFor(() -> asyncCompleted(stream));
-        action(game, Action.START, 1, null, 409);
+        action(game, Action.START, 2, null, 409);
     }
 
     @Test
@@ -618,8 +679,8 @@ class VersusApiIntegrationTest {
         String game = balance();
         var guest = invite(game, "Guest");
         String match = start(game, guest);
-        action(game, Action.CLOSE, 2, match, 200);
-        action(game, Action.COMPLETE, 3, null, 200);
+        action(game, Action.CLOSE, 3, match, 200);
+        action(game, Action.COMPLETE, 4, null, 200);
         now.set(Instant.parse("2030-02-28T12:59:59Z"));
         job.reconcile();
         assertThat(countFor(game, "versus_matches")).isOne();
@@ -632,11 +693,11 @@ class VersusApiIntegrationTest {
     void longLivedStreamsLeaveConnectionsAvailableForRestRequests() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         for (int tab = 0; tab < 12; tab++) {
             subscribe(game, guest.code(), 200);
         }
-        action(game, Action.START, 1, null, 200);
+        action(game, Action.START, 2, null, 200);
         data(player(get(playerPath(game) + "/state"), guest.code()), 200);
     }
 
@@ -726,7 +787,21 @@ class VersusApiIntegrationTest {
         for (String state : List.of("ParticipantState", "MainState")) {
             assertThat(schemas.path(state).path("properties").propertyNames()).doesNotContain("moderationChats");
         }
+        var create = schemas.path("ManagerContentCreateRequest").path("properties").path("detail");
+        assertThat(create.path("$ref").asString()).endsWith("/CreateConfig");
+        assertThat(schemas.path("CreateConfig").path("properties").propertyNames())
+                .containsExactlyInAnyOrder("mode", "candidates");
+        assertThat(create.path("example").path("mode").asString()).isEqualTo("BALANCE");
+        assertThat(create.path("example").propertyNames()).containsExactly("mode");
         var paths = openApi.path("paths");
+        String config = MANAGE + "/{contentCode}/versus/config";
+        var updateConfig = paths.path(config).path("put").path("requestBody").path("content")
+                .path("application/json").path("schema");
+        assertThat(updateConfig.path("$ref").asString()).endsWith("/ConfigUpdate");
+        assertThat(schemas.path("ConfigUpdate").path("properties").path("questions").path("items")
+                .path("$ref").asString()).endsWith("/Question");
+        assertThat(schemas.path("Question").path("properties").propertyNames())
+                .containsExactlyInAnyOrder("question", "a", "b");
         String participant = PUBLIC + "/{contentCode}/versus";
         var event = paths.path(participant + "/events").path("get");
         assertThat(event.path("description").asString()).contains("대기 취소", "snapshot");
@@ -751,7 +826,7 @@ class VersusApiIntegrationTest {
         var firstMatch = start(voteFirst, firstGuest);
         var voteFirstWait = lockedRace(voteFirst,
                 () -> vote(voteFirst, firstGuest.code(), firstMatch, "A", 0, UUID.randomUUID().toString(), 200),
-                () -> action(voteFirst, Action.CLOSE, 2, firstMatch, 200));
+                () -> action(voteFirst, Action.CLOSE, 3, firstMatch, 200));
         assertThat(voteCount(voteFirst)).isZero();
         assertThat(data(owner(get(managerPath(voteFirst) + "/main")), 200).path("finalTally").path("aCount").asLong())
                 .isEqualTo(1);
@@ -759,7 +834,7 @@ class VersusApiIntegrationTest {
         String closeFirst = balance();
         var secondGuest = invite(closeFirst, "Second");
         var secondMatch = start(closeFirst, secondGuest);
-        var closeFirstWait = lockedRace(closeFirst, () -> action(closeFirst, Action.CLOSE, 2, secondMatch, 200),
+        var closeFirstWait = lockedRace(closeFirst, () -> action(closeFirst, Action.CLOSE, 3, secondMatch, 200),
                 () -> vote(closeFirst, secondGuest.code(), secondMatch, "A", 0, UUID.randomUUID().toString(), 409));
         assertThat(voteCount(closeFirst)).isZero();
         assertThat(data(owner(get(managerPath(closeFirst) + "/main")), 200).path("finalTally").path("noResponses").asBoolean())
@@ -770,7 +845,7 @@ class VersusApiIntegrationTest {
         var thirdMatch = start(rollback, thirdGuest);
         vote(rollback, thirdGuest.code(), thirdMatch, "A", 0, UUID.randomUUID().toString(), 200);
         assertThatThrownBy(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
-            run(() -> action(rollback, Action.CLOSE, 2, thirdMatch, 200));
+            run(() -> action(rollback, Action.CLOSE, 3, thirdMatch, 200));
             assertThat(voteCount(rollback)).isZero();
             throw new IllegalStateException("forced rollback");
         })).hasMessage("forced rollback");
@@ -864,15 +939,21 @@ class VersusApiIntegrationTest {
     }
 
     private String balance() throws Exception {
-        return data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Balance",
-                "detail", Map.of("mode", "BALANCE", "questions",
-                List.of(Map.of("question", "Which?", "a", "Left", "b", "Right"))))), 200).path("code").asString();
+        var code = newBalance(Map.of("mode", "BALANCE"));
+        data(owner(put(managerPath(code) + "/config"), Map.of("mode", "BALANCE", "expectedControlVersion", 0,
+                "questions", List.of(Map.of("question", "Which?", "a", "Left", "b", "Right")))), 200);
+        return code;
+    }
+
+    private String newBalance(Map<String, ?> detail) throws Exception {
+        return data(owner(post(MANAGE), Map.of("type", "VERSUS", "title", "Balance", "detail", detail)),
+                200).path("code").asString();
     }
 
     private String start(String game, Invitation guest) throws Exception {
-        action(game, Action.OPEN_LOBBY, 0, null, 200);
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
         subscribe(game, guest.code(), 200);
-        return action(game, Action.START, 1, null, 200).path("currentMatchCode").asString();
+        return action(game, Action.START, 2, null, 200).path("currentMatchCode").asString();
     }
 
     private record Invitation(String code, long id) {

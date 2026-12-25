@@ -38,12 +38,16 @@ public class VersusCommandService {
     private final VersusPresence presence;
     private final ApplicationEventPublisher events;
 
-    public void createConfiguration(Content content, VersusRequest.Config config) {
+    public void createConfiguration(Content content, VersusRequest.CreateConfig config) {
         if (config == null || config.mode() == null) {
-            throw new FieldValidationException("detail", "VS 게임 모드와 구성을 입력해 주세요.");
+            throw new FieldValidationException("detail", "VS 게임 모드를 입력해 주세요.");
         }
         var game = repository.insert(new VersusGame(content.getId(), config.mode()));
-        saveConfiguration(game, config);
+        if (game.getMode() == Mode.WORLD_CUP) {
+            saveCandidates(game.getContentId(), config.candidates());
+        } else if (config.candidates() != null) {
+            throw new FieldValidationException("candidates", "밸런스 게임 생성에는 후보를 입력할 수 없습니다.");
+        }
     }
 
     public VersusResponse.Config updateConfiguration(String code, VersusRequest.ConfigUpdate request) {
@@ -54,7 +58,17 @@ public class VersusCommandService {
             throw new FieldValidationException("mode", "생성 후 게임 모드를 변경할 수 없습니다.");
         }
         repository.deleteConfiguration(game.getContentId());
-        saveConfiguration(game, request.config());
+        if (game.getMode() == Mode.BALANCE) {
+            if (request.candidates() != null) {
+                throw new FieldValidationException("questions", "밸런스 게임 질문을 한 개 이상 입력해 주세요.");
+            }
+            saveQuestions(game.getContentId(), request.questions());
+        } else {
+            if (request.questions() != null) {
+                throw new FieldValidationException("candidates", "월드컵 후보를 두 명 이상 입력해 주세요.");
+            }
+            saveCandidates(game.getContentId(), request.candidates());
+        }
         changed(game, true, null);
         return VersusQueryService.configuration(repository, game);
     }
@@ -87,6 +101,7 @@ public class VersusCommandService {
         switch (request.action()) {
             case OPEN_LOBBY -> {
                 requireEditable(game);
+                requireConfiguredBalance(game);
                 game.lobby(true);
             }
             case CANCEL_LOBBY -> {
@@ -226,43 +241,47 @@ public class VersusCommandService {
         return text(value, 60, "title");
     }
 
-    private void saveConfiguration(VersusGame game, VersusRequest.Config config) {
-        long id = game.getContentId();
-        if (config.mode() == Mode.BALANCE) {
-            if (config.questions() == null || config.questions().isEmpty() || config.candidates() != null) {
-                throw new FieldValidationException("questions", "밸런스 게임 질문을 한 개 이상 입력해 주세요.");
-            }
-            for (int i = 0; i < config.questions().size(); i++) {
-                var item = config.questions().get(i);
-                String field = "questions[" + i + "]";
-                if (item == null) {
-                    throw new FieldValidationException(field, "질문과 선택지를 입력해 주세요.");
-                }
-                String question = text(item.question(), 80, field + ".question");
-                String a = text(item.a(), 40, field + ".a");
-                String b = text(item.b(), 40, field + ".b");
-                if (a.equals(b)) {
-                    throw new FieldValidationException(field + ".b", "서로 다른 선택지를 입력해 주세요.");
-                }
-                var left = repository.insert(new VersusOption(id, i * 2, a));
-                var right = repository.insert(new VersusOption(id, i * 2 + 1, b));
-                var match = repository.insert(new VersusMatch(id, 1, i, question));
-                assign(match, left.getId(), 0);
-                assign(match, right.getId(), 1);
-            }
-        } else {
-            if (config.candidates() == null || config.candidates().size() < 2 || config.questions() != null) {
-                throw new FieldValidationException("candidates", "월드컵 후보를 두 명 이상 입력해 주세요.");
-            }
-            for (int i = 0; i < config.candidates().size(); i++) {
-                String label = text(config.candidates().get(i), 40, "candidates[" + i + "]");
-                repository.insert(new VersusOption(id, i, label));
-            }
+    private void saveQuestions(long id, List<VersusRequest.Question> questions) {
+        if (questions == null || questions.isEmpty()) {
+            throw new FieldValidationException("questions", "밸런스 게임 질문을 한 개 이상 입력해 주세요.");
         }
+        for (int i = 0; i < questions.size(); i++) {
+            var item = questions.get(i);
+            String field = "questions[" + i + "]";
+            if (item == null) {
+                throw new FieldValidationException(field, "질문과 선택지를 입력해 주세요.");
+            }
+            String question = text(item.question(), 80, field + ".question");
+            String a = text(item.a(), 40, field + ".a");
+            String b = text(item.b(), 40, field + ".b");
+            if (a.equals(b)) {
+                throw new FieldValidationException(field + ".b", "서로 다른 선택지를 입력해 주세요.");
+            }
+            var left = repository.insert(new VersusOption(id, i * 2, a));
+            var right = repository.insert(new VersusOption(id, i * 2 + 1, b));
+            var match = repository.insert(new VersusMatch(id, 1, i, question));
+            assign(match, left.getId(), 0);
+            assign(match, right.getId(), 1);
+        }
+    }
+
+    private void saveCandidates(long id, List<String> candidates) {
+        if (candidates == null || candidates.size() < 2) {
+            throw new FieldValidationException("candidates", "월드컵 후보를 두 명 이상 입력해 주세요.");
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            String label = text(candidates.get(i), 40, "candidates[" + i + "]");
+            repository.insert(new VersusOption(id, i, label));
+        }
+    }
+
+    private void requireConfiguredBalance(VersusGame game) {
+        require(game.getMode() != Mode.BALANCE || repository.hasQuestions(game.getContentId()));
     }
 
     private void start(VersusGame game, OffsetDateTime now) {
         require(game.getStatus() == Status.READY && game.isLobbyOpen());
+        requireConfiguredBalance(game);
         long id = game.getContentId();
         if (!repository.hasValidParticipant(id, presence.participants(id), now)) {
             throw new DrawEventException(ErrorCode.VERSUS_PARTICIPANT_REQUIRED);
