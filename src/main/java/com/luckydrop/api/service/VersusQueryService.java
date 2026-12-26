@@ -2,6 +2,7 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.domain.content.policy.ContentLifecyclePolicy.Versus;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.versus.dto.VersusRequest;
 import com.luckydrop.api.domain.versus.dto.VersusResponse;
@@ -23,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -74,7 +76,13 @@ public class VersusQueryService {
 
     public VersusResponse.ParticipantState participant(String code, String invitationCode) {
         var content = access.content(code, false);
-        return participant(access.game(content, false), access.invitation(content, invitationCode, now()));
+        var game = access.game(content, false);
+        var invitation = access.invitation(content, invitationCode, now());
+        if (game.getStatus() == Status.PAUSED
+                && !game.canEnter(repository.admitted(game.getContentId(), invitation.getId()))) {
+            throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
+        }
+        return participant(game, invitation);
     }
 
     public record Viewer(String contentCode, long contentId, Screen screen, long viewerId, UUID connectionId) {
@@ -106,9 +114,13 @@ public class VersusQueryService {
         InvitationCode invitation = null;
         if (viewer.screen() == Screen.PARTICIPANT) {
             invitation = access.invitation(content, viewer.viewerId(), now());
-            if (!presence.registered(viewer.connectionId())
-                    || (!pendingAdmission && !repository.admitted(game.getContentId(), invitation.getId()))
-                    || (game.getStatus() != Status.COMPLETED && !canEnter(game, invitation))) {
+            if (!presence.registered(viewer.connectionId())) {
+                throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
+            }
+            boolean admitted = (!pendingAdmission || game.getStatus() == Status.PAUSED)
+                    && repository.admitted(game.getContentId(), invitation.getId());
+            if ((!pendingAdmission && !admitted)
+                    || (game.getStatus() != Status.COMPLETED && !game.canEnter(admitted))) {
                 throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
             }
         } else {
@@ -205,9 +217,6 @@ public class VersusQueryService {
     }
 
     private VersusResponse.ParticipantState participant(VersusGame game, InvitationCode invitation) {
-        if (game.getStatus() == Status.PAUSED && !canEnter(game, invitation)) {
-            throw new DrawEventException(ErrorCode.VERSUS_CONFLICT);
-        }
         var current = repository.current(game);
         var sides = repository.sides(current);
         VersusVote vote = current == null || current.getPhase() != Phase.OPEN ? null
@@ -216,11 +225,6 @@ public class VersusQueryService {
                 game.isChatEnabled(), game.getRevision(), code(current), view(current, sides), tally(current, sides),
                 invitation.getName(), vote == null ? null : sides.sideOf(vote.getOptionId()), vote == null ? 0 : vote.getVoteVersion(),
                 vote == null ? null : vote.getLastRequestId());
-    }
-
-    private boolean canEnter(VersusGame game, InvitationCode invitation) {
-        return game.getStatus() == Status.IN_PROGRESS || (game.getStatus() == Status.READY && game.isLobbyOpen())
-                || (game.getStatus() == Status.PAUSED && repository.admitted(game.getContentId(), invitation.getId()));
     }
 
     private VersusResponse.Results results(VersusGame game) {
@@ -245,7 +249,7 @@ public class VersusQueryService {
         }
         Integer bracketSize = game.getMode() == Mode.WORLD_CUP && !matches.isEmpty() ? matches.getFirst().getRoundNo() : null;
         return new VersusResponse.Results(game.getMode(), game.getCompletedAt(),
-                VersusLifecycleService.resultExpiresAt(game), results, bracketSize, champion);
+                Versus.resultExpiresAt(game.getCompletedAt()), results, bracketSize, champion);
     }
 
     private VersusResponse.ChatPage chatPage(VersusGame game, UUID matchCode, Side side, UUID cursor) {
@@ -287,11 +291,7 @@ public class VersusQueryService {
         if (match == null || match.getPhase() == Phase.VOID) {
             return null;
         }
-        var progress = repository.roundProgress(match);
-        int round = match.getRoundNo();
-        return new VersusResponse.Match(match.getCode(), round, match.getSlotNo() + 1,
-                round == 1 ? progress.ballots() : round / 2, progress.ballotNumber(), progress.ballots(),
-                match.getPhase(), match.getQuestion(), repository.label(sides.optionId(Side.A)), repository.label(sides.optionId(Side.B)));
+        return matchView(match, sides, repository::label, repository.roundProgress(match));
     }
 
     private List<VersusResponse.Match> views(VersusGame game, List<VersusMatch> matches,
@@ -306,12 +306,21 @@ public class VersusQueryService {
         }
         return matches.stream().map(match -> {
             int round = match.getRoundNo();
-            Integer voteNumber = match.getPhase() == Phase.BYE ? null : position.merge(round, 1, Integer::sum);
-            var sides = sides(assignments, match);
-            return new VersusResponse.Match(match.getCode(), round, match.getSlotNo() + 1,
-                    round == 1 ? matches.size() : round / 2, voteNumber, counts.getOrDefault(round, 0),
-                    match.getPhase(), match.getQuestion(), labels.get(sides.optionId(Side.A)), labels.get(sides.optionId(Side.B)));
+            int ballotNumber = match.getPhase() == Phase.BYE ? 0 : position.merge(round, 1, Integer::sum);
+            var progress = new VersusRepository.RoundProgress(counts.getOrDefault(round, 0), ballotNumber);
+            return matchView(match, sides(assignments, match), labels::get, progress);
         }).toList();
+    }
+
+    private VersusResponse.Match matchView(VersusMatch match, VersusMatchOption.Sides sides,
+                                           Function<Long, String> label, VersusRepository.RoundProgress progress) {
+        int round = match.getRoundNo();
+        // Balance uses round 1 for every question. World Cup rounds include slots awarded a bye.
+        int slotCount = round == 1 ? progress.ballots() : round / 2;
+        Integer ballotNumber = match.getPhase() == Phase.BYE ? null : progress.ballotNumber();
+        return new VersusResponse.Match(match.getCode(), round, match.getSlotNo() + 1,
+                slotCount, ballotNumber, progress.ballots(), match.getPhase(), match.getQuestion(),
+                label.apply(sides.optionId(Side.A)), label.apply(sides.optionId(Side.B)));
     }
 
     private static Map<Long, String> labels(List<VersusOption> options) {
@@ -344,7 +353,7 @@ public class VersusQueryService {
     }
 
     private void requireRetained(VersusGame game) {
-        if (game.getStatus() == Status.COMPLETED && !now().isBefore(VersusLifecycleService.resultExpiresAt(game))) {
+        if (game.getStatus() == Status.COMPLETED && Versus.resultsExpired(game.getCompletedAt(), now())) {
             throw new DrawEventException(ErrorCode.VERSUS_RESULTS_EXPIRED);
         }
     }

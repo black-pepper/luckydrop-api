@@ -21,6 +21,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -749,6 +751,7 @@ class VersusApiIntegrationTest {
         assertThat(verify(game, guest.code()).path("detail").propertyNames())
                 .containsExactlyInAnyOrder("mode", "status", "lobbyOpen", "nickname");
         assertThat(data(player(get(playerPath(game) + "/state"), guest.code()), 200).path("voteVersion").asLong()).isZero();
+        subscribe(game, guest.code(), 409);
         action(game, Action.OPEN_LOBBY, 1, null, 200);
         action(game, Action.START, 2, null, 409);
         var first = subscribe(game, guest.code(), 200);
@@ -756,6 +759,7 @@ class VersusApiIntegrationTest {
         streams.remove(first.getRequest().getAsyncContext());
         first.getRequest().getAsyncContext().complete();
         String match = action(game, Action.START, 2, null, 200).path("currentMatchCode").asString();
+        subscribe(game, spectator.code(), 200);
         String voteRequest = UUID.randomUUID().toString();
         vote(game, guest.code(), match, "A", 0, voteRequest, 200);
         vote(game, guest.code(), match, "A", 0, voteRequest, 200);
@@ -807,7 +811,7 @@ class VersusApiIntegrationTest {
     }
 
     @Test
-    void restoresPausedAdmissionAndRunsOverdueTransitionsAndIdempotentPurge() throws Exception {
+    void restoresPausedAdmissionAndCompletesAtTheDeadlineBeforeIdempotentPurge() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
         var outsider = invite(game, "Outsider");
@@ -817,20 +821,35 @@ class VersusApiIntegrationTest {
         vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
         String chatRequest = UUID.randomUUID().toString();
         chat(game, guest.code(), match, chatRequest, 200);
+        now.set(START.plus(Duration.ofHours(24)).minusSeconds(1));
+        assertThat(data(owner(get(managerPath(game) + "/state")), 200).path("status").asString()).isEqualTo("IN_PROGRESS");
         now.set(START.plus(Duration.ofHours(24)));
         vote(game, guest.code(), match, "B", 1, UUID.randomUUID().toString(), 409);
         assertThat(data(owner(get(managerPath(game) + "/state")), 200).path("status").asString()).isEqualTo("PAUSED");
         streams.remove(originalStream.getRequest().getAsyncContext());
         originalStream.getRequest().getAsyncContext().complete();
         subscribe(game, outsider.code(), 409);
+        data(player(get(playerPath(game) + "/state"), outsider.code()), 409);
         var resumedStream = subscribe(game, guest.code(), 200);
         assertThat(resumedStream.getResponse().getContentAsString()).contains("event:snapshot");
         assertThat(data(player(get(playerPath(game) + "/state"), guest.code()), 200)
                 .path("voteVersion").asLong()).isEqualTo(1);
 
-        now.set(START.plus(Duration.ofDays(91)));
+        now.set(START.plus(Duration.ofDays(31)).minusSeconds(1));
+        job.reconcile();
+        assertThat(voteCount(game)).isOne();
+        now.set(START.plus(Duration.ofDays(31)));
         job.reconcile();
         assertThat(voteCount(game)).isZero();
+        waitFor(() -> asyncCompleted(resumedStream));
+        assertThat(lastEvent(resumedStream).path("status").asString()).isEqualTo("COMPLETED");
+        assertThat(lastEvent(resumedStream).has("match")).isFalse();
+        assertThat(data(player(get(playerPath(game) + "/state"), outsider.code()), 200).path("status").asString())
+                .isEqualTo("COMPLETED");
+        subscribe(game, guest.code(), 409);
+        var schedule = data(owner(get(managerPath(game) + "/state")), 200).path("schedule");
+        assertThat(schedule.get(0).path("phase").asString()).isEqualTo("VOID");
+        assertThat(schedule.get(0).path("voteMatchCount").asInt()).isOne();
         var completed = data(player(get(playerPath(game) + "/results"), guest.code()), 200);
         assertThat(OffsetDateTime.parse(completed.path("completedAt").asString()).toInstant())
                 .isEqualTo(START.plus(Duration.ofDays(31)));
@@ -850,6 +869,24 @@ class VersusApiIntegrationTest {
         assertThat(countFor(game, "versus_chats")).isZero();
         assertThat(countFor(game, "versus_admissions")).isZero();
         assertThat(data(owner(get(managerPath(game) + "/state")), 200).path("status").asString()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void reconcilesBothOverdueTransitionsOnTheFirstStateRequest() throws Exception {
+        String game = balance();
+        var guest = invite(game, "Guest");
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        var stream = subscribe(game, guest.code(), 200);
+        action(game, Action.START, 2, null, 200);
+        streams.remove(stream.getRequest().getAsyncContext());
+        stream.getRequest().getAsyncContext().complete();
+
+        now.set(START.plus(Duration.ofDays(91)));
+        var state = data(owner(get(managerPath(game) + "/state")), 200);
+        assertThat(state.path("status").asString()).isEqualTo("COMPLETED");
+        assertThat(state.path("controlVersion").asLong()).isEqualTo(5);
+        assertThat(OffsetDateTime.parse(state.path("completedAt").asString()).toInstant())
+                .isEqualTo(START.plus(Duration.ofDays(31)));
     }
 
     @Test
@@ -913,19 +950,30 @@ class VersusApiIntegrationTest {
         action(game, Action.START, 2, null, 409);
     }
 
-    @Test
-    void purgesOnTheCalendarAnniversaryOfLeapDay() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void purgesOnTheCalendarAnniversaryOfLeapDay(boolean scheduled) throws Exception {
         now.set(Instant.parse("2028-02-29T13:00:00Z"));
         String game = balance();
         var guest = invite(game, "Guest");
         String match = start(game, guest);
         action(game, Action.CLOSE, 3, match, 200);
         action(game, Action.COMPLETE, 4, null, 200);
+        var results = managerPath(game) + "/results";
         now.set(Instant.parse("2030-02-28T12:59:59Z"));
-        job.reconcile();
+        if (scheduled) {
+            job.reconcile();
+        }
+        var retained = data(owner(get(results)), 200);
+        assertThat(OffsetDateTime.parse(retained.path("expiresAt").asString()).toInstant())
+                .isEqualTo(Instant.parse("2030-02-28T13:00:00Z"));
         assertThat(countFor(game, "versus_matches")).isOne();
         now.set(Instant.parse("2030-02-28T13:00:00Z"));
-        job.reconcile();
+        if (scheduled) {
+            job.reconcile();
+            assertThat(countFor(game, "versus_matches")).isZero();
+        }
+        data(owner(get(results)), 410);
         assertThat(countFor(game, "versus_matches")).isZero();
     }
 
@@ -959,6 +1007,29 @@ class VersusApiIntegrationTest {
     }
 
     @Test
+    void balanceUsesTheSameQuestionProgressInTheScheduleAndCurrentMatch() throws Exception {
+        String game = newBalance(Map.of("mode", "BALANCE"));
+        data(owner(put(managerPath(game) + "/config"), Map.of("mode", "BALANCE", "expectedControlVersion", 0,
+                "questions", List.of(Map.of("question", "First?", "a", "Left", "b", "Right"),
+                        Map.of("question", "Second?", "a", "Up", "b", "Down")))), 200);
+        var guest = invite(game, "Guest");
+        String first = start(game, guest);
+        action(game, Action.CLOSE, 3, first, 200);
+        action(game, Action.NEXT, 4, first, 200);
+
+        var schedule = data(owner(get(managerPath(game) + "/state")), 200).path("schedule");
+        var current = data(owner(get(managerPath(game) + "/main")), 200).path("match");
+        assertThat(current).isEqualTo(schedule.get(1));
+        assertThat(current.path("slotNumber").asInt()).isEqualTo(2);
+        assertThat(current.path("slotCount").asInt()).isEqualTo(2);
+        assertThat(current.path("voteNumber").asInt()).isEqualTo(2);
+        assertThat(current.path("voteMatchCount").asInt()).isEqualTo(2);
+        assertThat(current.path("question").asString()).isEqualTo("Second?");
+        assertThat(current.path("a").asString()).isEqualTo("Up");
+        assertThat(current.path("b").asString()).isEqualTo("Down");
+    }
+
+    @Test
     void persistsWorldCupBracketAndRequiresAWinningVote() throws Exception {
         String game = newWorldCup(Map.of("mode", "WORLD_CUP"));
         var candidates = List.of("C1", "C1", "C3", "C4", "C5");
@@ -976,6 +1047,16 @@ class VersusApiIntegrationTest {
         var first = data(player(get(playerPath(game) + "/state"), guest.code()), 200).path("match");
         assertThat(first.path("voteNumber").asInt()).isEqualTo(1);
         assertThat(first.path("voteMatchCount").asInt()).isEqualTo(1);
+        assertThat(first.path("slotCount").asInt()).isEqualTo(4);
+        assertThat(first).isEqualTo(schedule.get(first.path("slotNumber").asInt() - 1));
+        var byes = schedule.valueStream().filter(match -> match.path("phase").asString().equals("BYE")).toList();
+        assertThat(byes).hasSize(3).allSatisfy(bye -> {
+            assertThat(bye.has("voteNumber")).isFalse();
+            assertThat(bye.path("voteMatchCount").asInt()).isOne();
+            assertThat(bye.path("slotCount").asInt()).isEqualTo(4);
+            assertThat(bye.has("a")).isTrue();
+            assertThat(bye.has("b")).isFalse();
+        });
         action(game, Action.CLOSE, 3, currentMatch, 409);
         long version = 3;
         int nextOrdinal = (first.path("slotNumber").asInt() - 1) % 2;

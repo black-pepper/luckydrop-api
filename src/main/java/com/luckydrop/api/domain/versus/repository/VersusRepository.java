@@ -224,13 +224,14 @@ public class VersusRepository {
                 .setParameter("retentionCutoff", retentionCutoff).getResultList();
     }
 
-    public Long dueGame(String contentCode, OffsetDateTime now, OffsetDateTime retentionCutoff) {
+    public Long dueGame(String contentCode, OffsetDateTime pauseCutoff, OffsetDateTime completeCutoff,
+                        OffsetDateTime retentionCutoff) {
         var query = em.createQuery("""
                 select g.contentId from VersusGame g join Content c on c.id = g.contentId
                 where c.code = :code and (
                 """ + DEADLINES + ")", Long.class);
-        return query.setParameter("code", contentCode).setParameter("pauseCutoff", now.minusHours(24))
-                .setParameter("completeCutoff", now.minusDays(30)).setParameter("retentionCutoff", retentionCutoff)
+        return query.setParameter("code", contentCode).setParameter("pauseCutoff", pauseCutoff)
+                .setParameter("completeCutoff", completeCutoff).setParameter("retentionCutoff", retentionCutoff)
                 .getSingleResultOrNull();
     }
 

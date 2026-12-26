@@ -165,7 +165,9 @@ public class VersusCommandService {
         var participant = lockParticipant(code, invitationCode);
         long contentId = participant.game().getContentId();
         long invitationId = participant.invitation().getId();
-        requireAdmissionAllowed(participant.game(), repository.admitted(contentId, invitationId));
+        boolean admitted = participant.game().getStatus() == Status.PAUSED
+                && repository.admitted(contentId, invitationId);
+        require(participant.game().canEnter(admitted));
         presence.reserve(connectionId, contentId, invitationId);
         return new Admission(contentId, invitationId);
     }
@@ -175,16 +177,11 @@ public class VersusCommandService {
         long contentId = participant.game().getContentId();
         long invitationId = participant.invitation().getId();
         boolean admitted = repository.admitted(contentId, invitationId);
-        requireAdmissionAllowed(participant.game(), admitted);
+        require(participant.game().canEnter(admitted));
         require(presence.activateOnCommit(connectionId, contentId, invitationId));
         if (!admitted) {
             repository.insert(new VersusAdmission(contentId, invitationId));
         }
-    }
-
-    private void requireAdmissionAllowed(VersusGame game, boolean admitted) {
-        require(game.getStatus() == Status.IN_PROGRESS || (game.getStatus() == Status.READY && game.isLobbyOpen())
-                || (game.getStatus() == Status.PAUSED && admitted));
     }
 
     public VersusResponse.Vote vote(String code, String invitationCode, UUID matchCode, VersusRequest.Vote request) {

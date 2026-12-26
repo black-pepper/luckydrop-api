@@ -36,6 +36,15 @@ public class VersusGame {
         this.mode = mode;
     }
 
+    public boolean canEnter(boolean admitted) {
+        return switch (status) {
+            case READY -> lobbyOpen;
+            case IN_PROGRESS -> true;
+            case PAUSED -> admitted;
+            case COMPLETED -> false;
+        };
+    }
+
     public void lobby(boolean open) {
         lobbyOpen = open;
     }

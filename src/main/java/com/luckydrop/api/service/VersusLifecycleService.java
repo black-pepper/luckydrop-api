@@ -1,5 +1,6 @@
 package com.luckydrop.api.service;
 
+import com.luckydrop.api.domain.content.policy.ContentLifecyclePolicy.Versus;
 import com.luckydrop.api.domain.versus.entity.VersusGame;
 import com.luckydrop.api.domain.versus.entity.VersusRules.Phase;
 import com.luckydrop.api.domain.versus.entity.VersusRules.Status;
@@ -10,7 +11,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
-import java.time.Month;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -23,7 +23,8 @@ public class VersusLifecycleService {
 
     @Transactional(readOnly = true)
     public List<Long> due(OffsetDateTime now) {
-        return repository.dueGames(now.minusHours(24), now.minusDays(30), retentionCandidateCutoff(now));
+        return repository.dueGames(Versus.pauseCutoff(now), Versus.completeCutoff(now),
+                Versus.retentionCandidateCutoff(now));
     }
 
     @Transactional
@@ -37,7 +38,8 @@ public class VersusLifecycleService {
     @Transactional
     public void reconcile(String contentCode) {
         OffsetDateTime now = OffsetDateTime.now(clock);
-        Long contentId = repository.dueGame(contentCode, now, retentionCandidateCutoff(now));
+        Long contentId = repository.dueGame(contentCode, Versus.pauseCutoff(now), Versus.completeCutoff(now),
+                Versus.retentionCandidateCutoff(now));
         if (contentId != null) {
             VersusGame game = repository.game(contentId, true);
             applyDeadlines(game, OffsetDateTime.now(clock));
@@ -46,15 +48,17 @@ public class VersusLifecycleService {
 
     boolean applyDeadlines(VersusGame game, OffsetDateTime now) {
         long previousRevision = game.getRevision();
-        if (game.getStatus() == Status.IN_PROGRESS && !now.isBefore(game.getLastActionAt().plusHours(24))) {
-            game.pause(game.getLastActionAt().plusHours(24));
+        var pauseAt = game.getStatus() == Status.IN_PROGRESS ? Versus.autoPauseAt(game.getLastActionAt(), now) : null;
+        if (pauseAt != null) {
+            game.pause(pauseAt);
             game.changeControl();
         }
-        if (game.getStatus() == Status.PAUSED && !now.isBefore(game.getPausedAt().plusDays(30))) {
-            complete(game, game.getPausedAt().plusDays(30));
+        var completeAt = game.getStatus() == Status.PAUSED ? Versus.autoCompleteAt(game.getPausedAt(), now) : null;
+        if (completeAt != null) {
+            complete(game, completeAt);
             game.changeControl();
         }
-        boolean expired = game.getStatus() == Status.COMPLETED && !now.isBefore(resultExpiresAt(game));
+        boolean expired = game.getStatus() == Status.COMPLETED && Versus.resultsExpired(game.getCompletedAt(), now);
         if (expired && repository.hasRetainedData(game.getContentId())) {
             game.clearCurrentMatch();
             repository.flush();
@@ -80,19 +84,4 @@ public class VersusLifecycleService {
         }
         game.complete(at);
     }
-
-    private OffsetDateTime retentionCandidateCutoff(OffsetDateTime now) {
-        OffsetDateTime cutoff = now.minusYears(2);
-        // Calendar addition and subtraction differ at leap day. Recheck the exact expiry under the lock.
-        if (now.getMonth() == Month.FEBRUARY && (now.getDayOfMonth() == 29
-                || (now.getDayOfMonth() == 28 && cutoff.toLocalDate().isLeapYear()))) {
-            return cutoff.plusDays(1);
-        }
-        return cutoff;
-    }
-
-    static OffsetDateTime resultExpiresAt(VersusGame game) {
-        return game.getCompletedAt().plusYears(2);
-    }
-
 }
