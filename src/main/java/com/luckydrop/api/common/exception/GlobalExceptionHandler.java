@@ -6,12 +6,14 @@ import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.method.ParameterErrors;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -30,7 +32,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleDrawEventException(DrawEventException e) {
         log.warn("Request failed: code={}, type={}", e.getErrorCode(), e.getClass().getName());
         ResponseEntity.BodyBuilder response = ResponseEntity.status(e.getErrorCode().getStatus())
-                .cacheControl(CacheControl.noStore());
+                .contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
         if (e.getRetryAfterSeconds() != null) {
             response.header(HttpHeaders.RETRY_AFTER, e.getRetryAfterSeconds().toString());
         }
@@ -80,12 +82,12 @@ public class GlobalExceptionHandler {
 
     private ResponseEntity<ApiResponse<Void>> validationFailure(Map<String, String> errors) {
         String message = errors.values().stream().findFirst().orElse(ErrorCode.VALIDATION_FAILED.getMessage());
-        return ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+        return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
                 .body(ApiResponse.fail(ErrorCode.VALIDATION_FAILED, message, errors.isEmpty() ? null : errors));
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
-            MissingServletRequestParameterException.class})
+            MissingServletRequestParameterException.class, MissingRequestHeaderException.class})
     public ResponseEntity<ApiResponse<Void>> handleMalformedRequest(Exception e) {
         return failure(ErrorCode.VALIDATION_FAILED, null, null);
     }
@@ -106,7 +108,7 @@ public class GlobalExceptionHandler {
     }
 
     private ResponseEntity<ApiResponse<Void>> failure(ErrorCode code, Long retryAfter, Map<String, String> errors) {
-        ResponseEntity.BodyBuilder response = ResponseEntity.status(code.getStatus()).cacheControl(CacheControl.noStore());
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(code.getStatus()).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
         if (retryAfter != null) response.header(HttpHeaders.RETRY_AFTER, retryAfter.toString());
         return response.body(ApiResponse.fail(code, errors));
     }

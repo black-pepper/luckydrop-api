@@ -11,6 +11,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.OffsetDateTime;
+
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -30,8 +32,19 @@ public class ParticipantInvitationService {
     }
 
     public InvitationCode getMessageInvitation(Content content, String invitationCode) {
+        return getInvitation(content, invitationCode);
+    }
+
+    private InvitationCode getInvitation(Content content, String invitationCode) {
         return invitationCodeRepository.findByContentIdAndCode(content.getId(), invitationCode)
                 .orElseThrow(() -> new DrawEventException(ErrorCode.CODE_NOT_FOUND));
+    }
+
+    public InvitationCode getVersusInvitation(Content content, String invitationCode, OffsetDateTime now) {
+        content.requireType(ContentType.VERSUS);
+        InvitationCode code = getInvitation(content, invitationCode);
+        code.requireUsableAt(now);
+        return code;
     }
 
     public void recordDrawAccess(InvitationCode code) {

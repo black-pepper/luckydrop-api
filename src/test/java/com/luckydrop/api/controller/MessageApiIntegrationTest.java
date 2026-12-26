@@ -21,6 +21,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -32,7 +33,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -104,7 +105,7 @@ class MessageApiIntegrationTest {
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
-    @MockitoBean
+    @MockitoSpyBean
     private Clock clock;
 
     private final AtomicReference<Instant> time = new AtomicReference<>();
@@ -115,8 +116,7 @@ class MessageApiIntegrationTest {
     void setup() {
         time.set(START);
         participantIp = "127.0.0.1";
-        when(clock.instant()).thenAnswer(call -> time.get());
-        when(clock.getZone()).thenReturn(ZoneOffset.UTC);
+        doAnswer(call -> time.get()).when(clock).instant();
         owner = createIdentity();
     }
 
@@ -723,7 +723,7 @@ class MessageApiIntegrationTest {
         JsonNode envelope = dereference(spec, verify.path("responses").path("200").path("content")
                 .iterator().next().path("schema"));
         JsonNode contract = dereference(spec, envelope.path("properties").path("data"));
-        assertThat(contract.path("oneOf").size()).isEqualTo(2);
+        assertThat(contract.path("oneOf").size()).isEqualTo(3);
         assertThat(contract.path("discriminator").path("propertyName").asString()).isEqualTo("type");
         assertThat(contract.path("discriminator").path("mapping").path("DRAW").asString())
                 .isEqualTo("#/components/schemas/DrawInvitationVerifyResponse");

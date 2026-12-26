@@ -47,7 +47,7 @@ public class InvitationCode {
     @Column(nullable = false, length = 100)
     private String code;
 
-    @Column
+    @Column(nullable = false)
     private String name;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -126,7 +126,7 @@ public class InvitationCode {
         if (!active) {
             throw new DrawEventException(ErrorCode.CODE_INACTIVE);
         }
-        if (expiresAt != null && (now.isAfter(expiresAt) || (content.isMessage() && now.isEqual(expiresAt)))) {
+        if (expiresAt != null && (now.isAfter(expiresAt) || ((content.isMessage() || content.isVersus()) && now.isEqual(expiresAt)))) {
             throw new DrawEventException(ErrorCode.CODE_EXPIRED);
         }
     }

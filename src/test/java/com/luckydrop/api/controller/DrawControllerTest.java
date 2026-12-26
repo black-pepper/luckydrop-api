@@ -7,6 +7,8 @@ import com.luckydrop.api.config.ClockConfig;
 import com.luckydrop.api.domain.content.entity.Content;
 import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
+import com.luckydrop.api.service.VersusLifecycleService;
+import com.luckydrop.api.service.VersusQueryService;
 import com.luckydrop.api.service.CodeService;
 import com.luckydrop.api.service.ParticipantMessageService;
 import com.luckydrop.api.service.ContentService;
@@ -70,6 +72,12 @@ class DrawControllerTest {
     @MockitoBean
     private ParticipantMessageService participantMessageService;
 
+    @MockitoBean
+    private VersusQueryService versusQueryService;
+
+    @MockitoBean
+    private VersusLifecycleService versusLifecycleService;
+
     @Test
     void contentDetailChecksRateLimitBeforeServiceCall() throws Exception {
         when(contentRepository.findByCodeWithUser("CONTENT-001")).thenReturn(Optional.of(
@@ -92,13 +100,12 @@ class DrawControllerTest {
                 .andExpect(jsonPath("$.success").value(true));
 
         var order = inOrder(drawRateLimitService, contentRepository, codeService);
-        order.verify(drawRateLimitService).checkContentLookupBudget(any(HttpServletRequest.class), eq("CONTENT-001"));
-        order.verify(contentRepository).findActiveTypeByCode("CONTENT-001");
-        order.verify(drawRateLimitService).checkInvitationCodeRequest(
+        order.verify(drawRateLimitService).checkVerificationRequest(
                 any(HttpServletRequest.class),
                 eq("CONTENT-001"),
                 eq("INVITE-001")
         );
+        order.verify(contentRepository).findActiveTypeByCode("CONTENT-001");
         order.verify(codeService).verifyCode("CONTENT-001", "INVITE-001");
     }
 

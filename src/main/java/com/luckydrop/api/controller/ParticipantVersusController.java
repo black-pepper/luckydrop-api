@@ -1,0 +1,178 @@
+package com.luckydrop.api.controller;
+
+import com.luckydrop.api.common.response.ApiResponse;
+import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
+import com.luckydrop.api.domain.versus.dto.VersusRequest;
+import com.luckydrop.api.domain.versus.dto.VersusResponse;
+import com.luckydrop.api.domain.versus.entity.VersusRules.Side;
+import com.luckydrop.api.service.DrawRateLimitService;
+import com.luckydrop.api.service.VersusCommandService;
+import com.luckydrop.api.service.VersusEventService;
+import com.luckydrop.api.service.VersusLifecycleService;
+import com.luckydrop.api.service.VersusQueryService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.UUID;
+import java.util.function.Function;
+
+import static com.luckydrop.api.controller.ManagerVersusController.response;
+import static com.luckydrop.api.controller.ManagerVersusController.stream;
+
+@RestController
+@RequestMapping("/api/contents/{contentCode}/versus")
+@RequiredArgsConstructor
+public class ParticipantVersusController {
+    public static final String INVITATION_HEADER = "X-Invitation-Code";
+
+    private final DrawRateLimitService limits;
+    private final VersusCommandService commands;
+    private final VersusQueryService queries;
+    private final VersusEventService events;
+    private final VersusLifecycleService lifecycle;
+
+    @GetMapping("/state")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @Operation(operationId = "getVersusParticipantState", summary = "VS 게임 참여자 상태 조회")
+    public ResponseEntity<ApiResponse<VersusResponse.ParticipantState>> state(HttpServletRequest servlet,
+            @PathVariable String contentCode, @RequestHeader(INVITATION_HEADER) String invitationCode) {
+        return response(play(servlet, contentCode, invitationCode, invitation -> {
+            lifecycle.reconcile(contentCode);
+            return queries.participant(contentCode, invitation);
+        }));
+    }
+
+    @PutMapping("/matches/{matchCode}/vote")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @Operation(operationId = "voteInVersusMatch", summary = "VS 게임 투표 변경 또는 취소",
+            description = "대결이나 투표 버전이 바뀌어 409가 반환되면 참여자 상태를 다시 조회한다.")
+    public ResponseEntity<ApiResponse<VersusResponse.Vote>> vote(HttpServletRequest servlet,
+            @PathVariable String contentCode, @PathVariable UUID matchCode,
+            @RequestHeader(INVITATION_HEADER) String invitationCode, @Valid @RequestBody VersusRequest.Vote request) {
+        return response(play(servlet, contentCode, invitationCode,
+                invitation -> commands.vote(contentCode, invitation, matchCode, request)));
+    }
+
+    @PostMapping("/matches/{matchCode}/chats")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED 또는 VERSUS_CHAT_RATE_LIMIT. Retry-After는 대기 초, "
+                    + "fieldErrors.retryAt은 채팅 간격 위반의 재전송 가능 시각이다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid"),
+                    examples = {
+                        @ExampleObject(name = "RATE_LIMIT_EXCEEDED", value = """
+                                {"success":false,"errorCode":"RATE_LIMIT_EXCEEDED","message":"요청이 너무 많습니다. 잠시 후 다시 시도해주세요."}
+                                """),
+                        @ExampleObject(name = "VERSUS_CHAT_RATE_LIMIT", value = """
+                                {"success":false,"errorCode":"VERSUS_CHAT_RATE_LIMIT","message":"채팅은 3초에 한 번 전송할 수 있습니다.","fieldErrors":{"retryAt":"2026-07-01T00:00:03Z"}}
+                                """)
+                    }))
+    @Operation(operationId = "sendVersusChat", summary = "VS 게임 채팅 전송",
+            description = "응답이 유실되면 요청 ID로 승인 여부를 조회한다. 전송 간격 위반 시 429, Retry-After 및 retryAt을 반환한다.")
+    public ResponseEntity<ApiResponse<VersusResponse.ChatAccepted>> chat(HttpServletRequest servlet,
+            @PathVariable String contentCode, @PathVariable UUID matchCode,
+            @RequestHeader(INVITATION_HEADER) String invitationCode, @Valid @RequestBody VersusRequest.Chat request) {
+        return response(play(servlet, contentCode, invitationCode,
+                invitation -> commands.chat(contentCode, invitation, matchCode, request)));
+    }
+
+    @GetMapping("/chats/receipts/{requestId}")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @Operation(operationId = "getVersusChatReceipt", summary = "내 VS 게임 채팅 전송 승인 확인")
+    public ResponseEntity<ApiResponse<VersusResponse.ChatReceipt>> receipt(HttpServletRequest servlet,
+            @PathVariable String contentCode, @PathVariable UUID requestId,
+            @RequestHeader(INVITATION_HEADER) String invitationCode) {
+        return response(play(servlet, contentCode, invitationCode, invitation -> {
+            lifecycle.reconcile(contentCode);
+            return queries.receipt(contentCode, invitation, requestId);
+        }));
+    }
+
+    @GetMapping("/results")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @Operation(operationId = "getVersusParticipantResults", summary = "참여자의 VS 게임 종료 결과 조회")
+    public ResponseEntity<ApiResponse<VersusResponse.Results>> results(HttpServletRequest servlet,
+            @PathVariable String contentCode, @RequestHeader(INVITATION_HEADER) String invitationCode) {
+        return response(play(servlet, contentCode, invitationCode, invitation -> {
+            lifecycle.reconcile(contentCode);
+            return queries.participantResults(contentCode, invitation);
+        }));
+    }
+
+    @GetMapping("/matches/{matchCode}/chats")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @Operation(operationId = "getVersusParticipantChats", summary = "참여자의 종료된 VS 게임 채팅 이력 조회")
+    public ResponseEntity<ApiResponse<VersusResponse.ChatPage>> chats(HttpServletRequest servlet,
+            @PathVariable String contentCode, @PathVariable UUID matchCode,
+            @RequestHeader(INVITATION_HEADER) String invitationCode, @RequestParam Side side,
+            @RequestParam(required = false) UUID cursor) {
+        return response(play(servlet, contentCode, invitationCode, invitation -> {
+            lifecycle.reconcile(contentCode);
+            return queries.participantChats(contentCode, invitation, matchCode, side, cursor);
+        }));
+    }
+
+    @GetMapping(value = "/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+            description = "snapshot과 state 이벤트의 data는 ParticipantState JSON이다.",
+            content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(type = "string")))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @Operation(operationId = "subscribeVersusParticipant", summary = "VS 게임 참여 입장 및 참여자 상태 SSE 구독",
+            description = "최초 snapshot과 이후 state 이벤트는 참여자 상태 스키마를 사용한다. 대기 취소 시 기존 연결은 종료된다. "
+                    + "다시 개방되면 새 연결의 snapshot을 받은 뒤 조작한다.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+            description = "VERSUS_CONFLICT. 대기 미개방, 입장 중 대기 취소, 또는 현재 입장할 수 없는 게임 상태.",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    public ResponseEntity<SseEmitter> events(HttpServletRequest servlet, @PathVariable String contentCode,
+            @RequestHeader(INVITATION_HEADER) String invitationCode) {
+        return stream(play(servlet, contentCode, invitationCode, invitation -> events.participant(contentCode, invitation)));
+    }
+
+    private <T> T play(HttpServletRequest request, String contentCode, String rawCode, Function<String, T> operation) {
+        String code = InvitationCode.normalizeCode(rawCode);
+        return limits.playVersus(request, contentCode, code, () -> operation.apply(code));
+    }
+}

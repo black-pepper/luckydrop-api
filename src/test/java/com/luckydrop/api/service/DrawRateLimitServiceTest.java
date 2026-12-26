@@ -2,6 +2,7 @@ package com.luckydrop.api.service;
 
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.security.SecurityProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -47,20 +48,17 @@ class DrawRateLimitServiceTest {
     }
 
     @Test
-    void contentLookupBudgetRejectsExhaustedCommonBucketsWithoutCharging() {
+    void coldDetailChargesCommonIpOnceAndUsesIndependentVersusContentBudget() {
         SecurityProperties properties = createSecurityProperties();
         properties.getDrawRateLimit().setIpPerMinute(2);
         properties.getDrawRateLimit().setIpContentPerMinute(1);
         DrawRateLimitService service = createService(properties);
         var request = request("10.0.0.1");
 
-        service.checkContentLookupBudget(request, "CONTENT-001");
+        assertThat(service.checkContentDetail(request, "CONTENT-001")).isTrue();
+        service.finishContentDetail(request, "CONTENT-001", ContentType.VERSUS);
         service.checkInvitationCodeRequest(request, "CONTENT-001", "INVITE-001");
-        assertRateLimitExceeded(() -> service.checkContentLookupBudget(request, "CONTENT-001"));
-
-        service.checkContentLookupBudget(request, "CONTENT-002");
-        service.checkInvitationCodeRequest(request, "CONTENT-002", "INVITE-002");
-        assertRateLimitExceeded(() -> service.checkContentLookupBudget(request, "CONTENT-003"));
+        assertRateLimitExceeded(() -> service.checkContentDetail(request, "CONTENT-002"));
     }
 
     @Test
