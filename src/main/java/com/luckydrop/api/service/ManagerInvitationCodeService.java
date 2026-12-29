@@ -4,6 +4,7 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.exception.FieldValidationException;
 import com.luckydrop.api.domain.content.entity.Content;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.content.repository.ContentRepository;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeBatchCreateRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationCodeCreateRequest;
@@ -33,6 +34,7 @@ public class ManagerInvitationCodeService {
     private final ContentRepository contentRepository;
     private final CurrentUserService currentUserService;
     private final Clock clock;
+    private final VersusCommandService versusCommands;
 
     @Transactional(readOnly = true)
     public List<InvitationCodeResponse> getInvitationCodesByContent(String contentCode) {
@@ -50,7 +52,7 @@ public class ManagerInvitationCodeService {
 
     @Transactional
     public InvitationCodeResponse createInvitationCode(String contentCode, InvitationCodeCreateRequest request) {
-        Content content = getOwnedContent(contentCode);
+        Content content = getOwnedContentForMutation(contentCode);
         String code = InvitationCode.normalizeCode(request.getCode(), "code");
         InvitationCode invitation = buildInvitationCode(content, code, request.getName(),
                 request.getAllowedDrawCount(), request.getExpiresAt(), OffsetDateTime.now(clock));
@@ -60,7 +62,7 @@ public class ManagerInvitationCodeService {
 
     @Transactional
     public List<InvitationCodeResponse> createInvitationCodes(String contentCode, InvitationCodeBatchCreateRequest request) {
-        Content content = getOwnedContent(contentCode);
+        Content content = getOwnedContentForMutation(contentCode);
         OffsetDateTime now = OffsetDateTime.now(clock);
         Set<String> batchCodes = new HashSet<>();
         List<InvitationCode> invitations = new ArrayList<>();
@@ -108,18 +110,29 @@ public class ManagerInvitationCodeService {
             throw new FieldValidationException("allowedDrawCount", "허용 추첨 횟수는 이미 사용한 횟수 이상이어야 합니다.");
         }
         validateExpiration(request.getExpiresAt(), invitation.getExpiresAt(), OffsetDateTime.now(clock));
-        invitation.update(request.getName(), count, request.getExpiresAt(), request.getActive());
+        String name = invitationName(invitation.getContent(), request.getName());
+        if (invitation.getContent().isVersus()) {
+            versusCommands.contentAccessChanged(invitation.getContent());
+        }
+        invitation.update(name, count, request.getExpiresAt(), request.getActive());
         return new InvitationCodeResponse(invitation);
     }
 
     @Transactional
     public void deleteInvitationCode(String contentCode, Long invitationCodeId) {
-        getOwnedInvitationForUpdate(contentCode, invitationCodeId).delete();
+        var invitation = getOwnedInvitationForUpdate(contentCode, invitationCodeId);
+        if (invitation.getContent().isVersus()) {
+            versusCommands.contentAccessChanged(invitation.getContent());
+        }
+        invitation.delete();
     }
 
     private int allowedCount(Content content, Integer count, boolean creating) {
         if (content.isMessage()) {
             return 1;
+        }
+        if (content.isVersus()) {
+            return 0;
         }
         content.requireRewardType();
         if (count == null) {
@@ -145,7 +158,25 @@ public class ManagerInvitationCodeService {
                                                OffsetDateTime expiresAt, OffsetDateTime now) {
         int allowedCount = allowedCount(content, count, true);
         validateExpiration(expiresAt, null, now);
-        return new InvitationCode(code, name, content, allowedCount, expiresAt);
+        return new InvitationCode(code, invitationName(content, name), content, allowedCount, expiresAt);
+    }
+
+    private String invitationName(Content content, String name) {
+        if (!content.isVersus()) {
+            return name;
+        }
+        if (name == null || name.isBlank() || name.indexOf(0) != -1) {
+            throw new FieldValidationException("name", "공개 닉네임을 입력해 주세요.");
+        }
+        return name.strip();
+    }
+
+    private Content getOwnedContentForMutation(String contentCode) {
+        if (contentRepository.findActiveTypeByCode(contentCode).orElse(null) == ContentType.VERSUS) {
+            return validateOwner(contentRepository.findByCodeForUpdate(contentCode)
+                    .orElseThrow(() -> new DrawEventException(ErrorCode.CONTENT_NOT_FOUND)));
+        }
+        return getOwnedContent(contentCode);
     }
 
     private Content getOwnedContent(String contentCode) {
@@ -154,7 +185,10 @@ public class ManagerInvitationCodeService {
     }
 
     private InvitationCode getOwnedInvitationForUpdate(String contentCode, Long invitationCodeId) {
-        Content content = getOwnedContent(contentCode);
+        Content content = getOwnedContentForMutation(contentCode);
+        if (content.isVersus()) {
+            return getScopedInvitation(content, invitationCodeId);
+        }
         if (content.isMessage()) {
             // Message writes share the content lock and load the invitation after acquiring it.
             Content lockedContent = contentRepository.findByCodeForUpdate(contentCode)

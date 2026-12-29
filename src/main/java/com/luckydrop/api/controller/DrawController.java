@@ -1,5 +1,7 @@
 package com.luckydrop.api.controller;
 
+import com.luckydrop.api.common.exception.DrawEventException;
+import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.response.ApiResponse;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationAccessRequest;
@@ -14,6 +16,7 @@ import com.luckydrop.api.service.DrawService;
 import com.luckydrop.api.service.ResultService;
 import com.luckydrop.api.service.RewardService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -23,6 +26,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -61,15 +65,19 @@ public class DrawController {
                                     {"success":false,"message":"존재하지 않는 코드입니다.","errorCode":"CODE_NOT_FOUND"}
                                     """)
                     }))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. 초대 코드 검증 한도 초과. Retry-After 초 후 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = "application/json", schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
     @PostMapping("/verify")
     public ResponseEntity<ApiResponse<InvitationVerifyResponse>> verifyInvitation(
             HttpServletRequest httpServletRequest,
             @PathVariable @NotBlank String contentCode,
             @RequestBody @Valid InvitationAccessRequest request) {
         String invitationCode = InvitationCode.normalizeCode(request.invitationCode());
-        drawRateLimitService.checkContentLookupBudget(httpServletRequest, contentCode);
+        drawRateLimitService.checkVerificationRequest(httpServletRequest, contentCode, invitationCode);
         return privateResponse(contentService.verifyInvitation(contentCode, invitationCode,
-                code -> drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, code)));
+                type -> drawRateLimitService.rememberContentType(contentCode, type)));
     }
 
     @Operation(operationId = "executeRewardDraw", summary = "추첨 실행", description = "콘텐츠 코드와 초대 코드를 함께 받아 해당 참가자 기준으로 실제 추첨을 수행한다.")
@@ -84,13 +92,29 @@ public class DrawController {
     }
 
     @Operation(operationId = "getParticipantContent", summary = "참가자용 콘텐츠 상세 조회", description = "콘텐츠 코드만으로 참가자에게 공개 가능한 콘텐츠 상세 정보를 조회한다.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. 콘텐츠 상세 조회 한도 초과. Retry-After 초 후 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = "application/json", schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
     @GetMapping
     public ResponseEntity<ApiResponse<ParticipantContentDetailResponse>> getContentDetail(
             HttpServletRequest httpServletRequest,
             @Parameter(description = "조회할 콘텐츠 코드", example = "CONTENT-001")
             @PathVariable @NotBlank String contentCode) {
-        drawRateLimitService.checkContentDetail(httpServletRequest, contentCode);
-        ParticipantContentDetailResponse detail = contentService.getDetail(contentCode);
+        boolean unclassified = drawRateLimitService.checkContentDetail(httpServletRequest, contentCode);
+        ParticipantContentDetailResponse detail;
+        try {
+            detail = contentService.getDetail(contentCode);
+        } catch (DrawEventException failure) {
+            if (unclassified && failure.getErrorCode() == ErrorCode.CONTENT_NOT_FOUND) {
+                drawRateLimitService.finishContentDetail(httpServletRequest, contentCode, null);
+            }
+            throw failure;
+        }
+        if (unclassified) {
+            drawRateLimitService.finishContentDetail(httpServletRequest, contentCode, detail.getType());
+        }
         ResponseEntity.BodyBuilder response = ResponseEntity.ok();
         if (detail.getSubmissionStatus() != null) {
             response.cacheControl(CacheControl.noStore());

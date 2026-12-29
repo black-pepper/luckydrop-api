@@ -24,17 +24,24 @@ public class ContentService {
     private final Clock clock;
     private final CodeService codeService;
     private final ParticipantMessageService participantMessageService;
+    private final VersusQueryService versusQueries;
+    private final VersusLifecycleService versusLifecycle;
 
     public InvitationVerifyResponse verifyInvitation(
-            String contentCode, String invitationCode, Consumer<String> checkInvitationBudget) {
+            String contentCode, String invitationCode, Consumer<ContentType> onTypeResolved) {
         var type = contentRepository.findActiveTypeByCode(contentCode);
-        checkInvitationBudget.accept(invitationCode);
         if (type.isEmpty()) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
-        return type.get() == ContentType.MESSAGE
-                ? new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode))
-                : new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
+        onTypeResolved.accept(type.get());
+        return switch (type.get()) {
+            case MESSAGE -> new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode));
+            case DRAW, QUIZ -> new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
+            case VERSUS -> {
+                versusLifecycle.reconcile(contentCode);
+                yield new InvitationVerifyResponse.Versus(versusQueries.verify(contentCode, invitationCode));
+            }
+        };
     }
 
     @Transactional(readOnly = true)

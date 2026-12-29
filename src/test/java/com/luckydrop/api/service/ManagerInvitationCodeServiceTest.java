@@ -52,7 +52,7 @@ class ManagerInvitationCodeServiceTest {
     @BeforeEach
     void setUp() {
         managerInvitationCodeService = new ManagerInvitationCodeService(invitationCodeRepository, contentRepository, currentUserService,
-                Clock.fixed(java.time.Instant.parse("2026-05-01T00:00:00Z"), java.time.ZoneOffset.UTC));
+                Clock.fixed(java.time.Instant.parse("2026-05-01T00:00:00Z"), java.time.ZoneOffset.UTC), null);
     }
 
     @Test

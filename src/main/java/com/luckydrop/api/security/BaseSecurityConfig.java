@@ -50,6 +50,11 @@ abstract class BaseSecurityConfig {
         auth.requestMatchers(HttpMethod.POST, "/api/contents/{contentCode}/verify",
                 "/api/contents/{contentCode}/draw/execute", "/api/contents/{contentCode}/message",
                 "/api/contents/{contentCode}/message/reset").permitAll();
+        String versus = "/api/contents/{contentCode}/versus";
+        auth.requestMatchers(HttpMethod.GET, versus + "/state", versus + "/results", versus + "/events",
+                versus + "/matches/{matchCode}/chats", versus + "/chats/receipts/{requestId}").permitAll();
+        auth.requestMatchers(HttpMethod.POST, versus + "/matches/{matchCode}/chats").permitAll();
+        auth.requestMatchers(HttpMethod.PUT, versus + "/matches/{matchCode}/vote").permitAll();
         auth.requestMatchers(securityProperties.getPublicPaths().toArray(String[]::new)).permitAll();
     }
 

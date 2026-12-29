@@ -37,6 +37,13 @@ public enum ErrorCode {
     MESSAGE_ALREADY_SUBMITTED(HttpStatus.CONFLICT, "이미 메시지를 제출했습니다."),
     MESSAGE_ALREADY_DRAWN(HttpStatus.CONFLICT, "이미 뽑힌 메시지입니다."),
     NO_UNDRAWN_MESSAGE(HttpStatus.CONFLICT, "추첨 가능한 메시지가 없습니다."),
+    VERSUS_CONFLICT(HttpStatus.CONFLICT, "게임 상태가 변경되었습니다. 최신 상태를 다시 조회해 주세요."),
+    VERSUS_PARTICIPANT_REQUIRED(HttpStatus.CONFLICT, "접속 중인 참여자가 한 명 이상 필요합니다."),
+    VERSUS_TIE(HttpStatus.CONFLICT, "동점인 월드컵 대결은 마감할 수 없습니다."),
+    VERSUS_MATCH_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 대결입니다."),
+    VERSUS_CHAT_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 채팅입니다."),
+    VERSUS_CHAT_RATE_LIMIT(HttpStatus.TOO_MANY_REQUESTS, "채팅은 3초에 한 번 전송할 수 있습니다."),
+    VERSUS_RESULTS_EXPIRED(HttpStatus.GONE, "게임 결과 보관 기한이 끝났습니다."),
     RETRYABLE_ERROR(HttpStatus.SERVICE_UNAVAILABLE, "요청을 처리할 수 없습니다. 잠시 후 다시 시도해주세요."),
     RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해주세요."),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "서버 오류가 발생했습니다.");
