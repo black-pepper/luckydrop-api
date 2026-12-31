@@ -64,25 +64,25 @@ public class VersusCommandService {
             }
             saveCandidates(game.getContentId(), request.candidates());
         }
-        changed(game, true, null);
+        changed(game, true);
         return VersusQueryService.configuration(repository, game);
     }
 
     public void requireEditableContent(Content content) {
         var game = lock(content);
         requireEditable(game);
-        changed(game, true, null);
+        changed(game, true);
     }
 
     public void contentDeleted(Content content) {
         var game = access.game(content, true);
         repository.deleteAdmissions(game.getContentId());
-        changed(game, false, null);
+        changed(game, false);
     }
 
     public void contentAccessChanged(Content content) {
         var game = access.game(content, true);
-        changed(game, false, null);
+        changed(game, false);
     }
 
     public VersusResponse.Control control(String code, VersusRequest.Control request) {
@@ -131,7 +131,7 @@ public class VersusCommandService {
                 lifecycle.complete(game, now);
             }
         }
-        changed(game, true, null);
+        changed(game, true);
         return controlResponse(game);
     }
 
@@ -140,7 +140,7 @@ public class VersusCommandService {
         requireVersion(game, request.expectedControlVersion());
         require(game.getStatus() != Status.COMPLETED);
         game.changeChat(request.enabled());
-        changed(game, true, null);
+        changed(game, true);
         return controlResponse(game);
     }
 
@@ -154,7 +154,7 @@ public class VersusCommandService {
             throw new DrawEventException(ErrorCode.VERSUS_CHAT_NOT_FOUND);
         }
         if (chat.hide(OffsetDateTime.now(clock))) {
-            changed(game, false, null);
+            changed(game, false);
         }
     }
 
@@ -207,7 +207,8 @@ public class VersusCommandService {
         } else {
             vote.accept(optionId, request.requestId());
         }
-        changed(game, false, invitation.getId());
+        game.changeRevision();
+        events.publishEvent(new VersusChanged(contentId, false));
         return voteResponse(vote, sides.sideOf(vote.getOptionId()), game);
     }
 
@@ -236,8 +237,7 @@ public class VersusCommandService {
         }
         VersusChat chat = repository.insert(new VersusChat(contentId, match.getId(), invitation.getId(),
                 request.requestId(), vote.getOptionId(), body, now));
-        game.changeRevision();
-        events.publishEvent(new VersusChanged(contentId, invitation.getId(), true));
+        changed(game, false);
         return chatResponse(chat, game);
     }
 
@@ -378,13 +378,13 @@ public class VersusCommandService {
         }
     }
 
-    private void changed(VersusGame game, boolean control, Long invitationId) {
+    private void changed(VersusGame game, boolean control) {
         if (control) {
             game.changeControl();
         } else {
             game.changeRevision();
         }
-        events.publishEvent(new VersusChanged(game.getContentId(), invitationId));
+        events.publishEvent(new VersusChanged(game.getContentId()));
     }
 
     private void requireVersion(VersusGame game, long expected) {

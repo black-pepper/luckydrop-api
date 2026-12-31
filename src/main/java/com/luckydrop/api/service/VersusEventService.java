@@ -103,9 +103,7 @@ public class VersusEventService {
     @TransactionalEventListener
     public void changed(VersusChanged event) {
         connections.values().stream().filter(sub -> sub.viewer.contentId() == event.contentId())
-                .filter(sub -> event.invitationId() == null || sub.viewer.screen() == Screen.MAIN
-                        || (event.moderationChanged() && sub.viewer.screen() == Screen.HOST)
-                        || (sub.viewer.screen() == Screen.PARTICIPANT && sub.viewer.viewerId() == event.invitationId()))
+                .filter(sub -> event.hostVisible() || sub.viewer.screen() != Screen.HOST)
                 .forEach(this::requestRefresh);
     }
 
@@ -178,6 +176,11 @@ public class VersusEventService {
     }
 
     private boolean sameScreen(VersusResponse.State old, VersusResponse.State next) {
+        if (next instanceof VersusResponse.ParticipantState player && player.chatWindow() != null
+                && player.chatWindow().totalCount() > 0 && old.revision() != next.revision()) {
+            // A change to older chat history can leave the entire latest window identical.
+            return false;
+        }
         // A database revision can include a write that this screen is not allowed to observe.
         return Objects.equals(withoutRevision(old), withoutRevision(next));
     }
@@ -192,8 +195,8 @@ public class VersusEventService {
                     main.bLive(), main.aRecentChats(), main.bRecentChats(), main.finalTally());
             case VersusResponse.ParticipantState player -> new VersusResponse.ParticipantState(player.mode(),
                     player.status(), player.lobbyOpen(), player.chatEnabled(), 0, player.currentMatchCode(),
-                    player.match(), player.finalTally(), player.nickname(), player.side(), player.voteVersion(),
-                    player.lastRequestId());
+                    player.match(), player.liveTally(), player.aLive(), player.bLive(), player.finalTally(),
+                    player.chatWindow(), player.nickname(), player.side(), player.voteVersion(), player.lastRequestId());
             default -> state;
         };
     }
