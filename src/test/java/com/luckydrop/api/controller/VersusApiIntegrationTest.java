@@ -791,7 +791,7 @@ class VersusApiIntegrationTest {
         Mockito.verify(versusRepository, times(1)).visibleChatCount(matchId);
         Mockito.verify(versusRepository, times(1)).participantChats(matchId, null, null, 20);
         Mockito.verify(versusRepository, times(2)).vote(matchId, reader.id());
-        Mockito.verify(versusRepository, times(2)).vote(matchId, author.id());
+        Mockito.verify(versusRepository, times(3)).vote(matchId, author.id()); // One command read and two SSE reads.
         reporter.publishEntry("refresh", "4 SSE subscriptions, 2 invitation codes, "
                 + "1 liveNicknames + 1 visibleChatCount + 1 participantChats repository call");
 
