@@ -14,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
-import java.util.function.Consumer;
 
 @Service
 @RequiredArgsConstructor
@@ -27,21 +26,36 @@ public class ContentService {
     private final VersusQueryService versusQueries;
     private final VersusLifecycleService versusLifecycle;
 
-    public InvitationVerifyResponse verifyInvitation(
-            String contentCode, String invitationCode, Consumer<ContentType> onTypeResolved) {
-        var type = contentRepository.findActiveTypeByCode(contentCode);
-        if (type.isEmpty()) {
+    public ContentType findActiveType(String contentCode) {
+        return contentRepository.findActiveTypeByCode(contentCode).orElse(null);
+    }
+
+    public InvitationVerifyResponse verifyInvitation(String contentCode, String invitationCode, ContentType type) {
+        if (type == null) {
             throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
         }
-        onTypeResolved.accept(type.get());
-        return switch (type.get()) {
+        return switch (type) {
             case MESSAGE -> new InvitationVerifyResponse.Message(participantMessageService.getAccess(contentCode, invitationCode));
-            case DRAW, QUIZ -> new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
-            case VERSUS -> {
-                versusLifecycle.reconcile(contentCode);
-                yield new InvitationVerifyResponse.Versus(versusQueries.verify(contentCode, invitationCode));
-            }
+            case DRAW, QUIZ -> verifyDrawInvitation(contentCode, invitationCode);
+            case VERSUS -> verifyVersusInvitation(contentCode, invitationCode);
         };
+    }
+
+    private InvitationVerifyResponse.Draw verifyDrawInvitation(String contentCode, String invitationCode) {
+        try {
+            return new InvitationVerifyResponse.Draw(codeService.verifyCode(contentCode, invitationCode));
+        } catch (DrawEventException failure) {
+            // A cached DRAW type can outlive a soft delete. Keep the public 404 contract.
+            if (failure.getErrorCode() == ErrorCode.CODE_NOT_FOUND && !contentRepository.existsByCode(contentCode)) {
+                throw new DrawEventException(ErrorCode.CONTENT_NOT_FOUND);
+            }
+            throw failure;
+        }
+    }
+
+    public InvitationVerifyResponse.Versus verifyVersusInvitation(String contentCode, String invitationCode) {
+        versusLifecycle.reconcile(contentCode);
+        return new InvitationVerifyResponse.Versus(versusQueries.verify(contentCode, invitationCode));
     }
 
     @Transactional(readOnly = true)

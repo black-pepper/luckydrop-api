@@ -17,7 +17,7 @@ class DrawRateLimitServiceTest {
     @Test
     void allowsRequestsWithinLimit() {
         SecurityProperties properties = createSecurityProperties();
-        properties.getDrawRateLimit().setIpPerMinute(2);
+        properties.getDrawRateLimit().setUnclassifiedIpPerMinute(2);
         DrawRateLimitService service = createService(properties);
 
         service.checkContentDetail(request("10.0.0.1"), "CONTENT-001");
@@ -27,7 +27,7 @@ class DrawRateLimitServiceTest {
     @Test
     void throwsWhenIpLimitIsExceeded() {
         SecurityProperties properties = createSecurityProperties();
-        properties.getDrawRateLimit().setIpPerMinute(1);
+        properties.getDrawRateLimit().setUnclassifiedIpPerMinute(1);
         DrawRateLimitService service = createService(properties);
 
         service.checkContentDetail(request("10.0.0.1"), "CONTENT-001");
@@ -36,10 +36,9 @@ class DrawRateLimitServiceTest {
     }
 
     @Test
-    void throwsWhenIpContentLimitIsExceeded() {
+    void throwsWhenUnclassifiedIpContentLimitIsExceeded() {
         SecurityProperties properties = createSecurityProperties();
-        properties.getDrawRateLimit().setIpPerMinute(100);
-        properties.getDrawRateLimit().setIpContentPerMinute(1);
+        properties.getDrawRateLimit().setUnclassifiedIpContentPerMinute(1);
         DrawRateLimitService service = createService(properties);
 
         service.checkContentDetail(request("10.0.0.1"), "CONTENT-001");
@@ -48,17 +47,35 @@ class DrawRateLimitServiceTest {
     }
 
     @Test
-    void coldDetailChargesCommonIpOnceAndUsesIndependentVersusContentBudget() {
+    void coldDetailChargesOnlyOneVersusContentTokenAndSkipsGeneralIpBudget() {
         SecurityProperties properties = createSecurityProperties();
-        properties.getDrawRateLimit().setIpPerMinute(2);
-        properties.getDrawRateLimit().setIpContentPerMinute(1);
+        properties.getDrawRateLimit().setVersusDetailIpContentPerMinute(2);
+        properties.getDrawRateLimit().setIpPerMinute(1);
         DrawRateLimitService service = createService(properties);
         var request = request("10.0.0.1");
 
         assertThat(service.checkContentDetail(request, "CONTENT-001")).isTrue();
         service.finishContentDetail(request, "CONTENT-001", ContentType.VERSUS);
+        assertThat(service.checkContentDetail(request, "CONTENT-001")).isFalse();
+        assertRateLimitExceeded(() -> service.checkContentDetail(request, "CONTENT-001"));
         service.checkInvitationCodeRequest(request, "CONTENT-001", "INVITE-001");
-        assertRateLimitExceeded(() -> service.checkContentDetail(request, "CONTENT-002"));
+    }
+
+    @Test
+    void versusDetailAndVerificationUseSeparateIpBudgetsAcrossContent() {
+        SecurityProperties properties = createSecurityProperties();
+        properties.getDrawRateLimit().setVersusVerifyIpPerMinute(1);
+        properties.getDrawRateLimit().setVersusDetailIpPerMinute(1);
+        DrawRateLimitService service = createService(properties);
+        var request = request("10.0.0.1");
+        service.rememberContentType("CONTENT-001", ContentType.VERSUS);
+        service.rememberContentType("CONTENT-002", ContentType.VERSUS);
+
+        service.checkVersusVerificationRequest(request, "CONTENT-001", "INVITE-001");
+        assertRateLimitExceeded(() -> service.checkVersusVerificationRequest(request, "CONTENT-002", "INVITE-002"));
+        service.checkContentDetail(request, "CONTENT-002");
+        assertRateLimitExceeded(() -> service.checkContentDetail(request, "CONTENT-001"));
+        service.checkInvitationCodeRequest(request, "CONTENT-002", "INVITE-002");
     }
 
     @Test
@@ -93,8 +110,8 @@ class DrawRateLimitServiceTest {
     @Test
     void doesNotConsumeOtherLimitsWhenAnyLimitIsExceeded() {
         SecurityProperties properties = createSecurityProperties();
-        properties.getDrawRateLimit().setIpPerMinute(2);
-        properties.getDrawRateLimit().setIpContentPerMinute(1);
+        properties.getDrawRateLimit().setUnclassifiedIpPerMinute(2);
+        properties.getDrawRateLimit().setUnclassifiedIpContentPerMinute(1);
         DrawRateLimitService service = createService(properties);
 
         service.checkContentDetail(request("10.0.0.1"), "CONTENT-001");
@@ -107,7 +124,7 @@ class DrawRateLimitServiceTest {
     void allowsRequestsAgainAfterWindowRefills() throws InterruptedException {
         SecurityProperties properties = createSecurityProperties();
         properties.getDrawRateLimit().setWindow(Duration.ofMillis(50));
-        properties.getDrawRateLimit().setIpPerMinute(1);
+        properties.getDrawRateLimit().setUnclassifiedIpPerMinute(1);
         DrawRateLimitService service = createService(properties);
 
         service.checkContentDetail(request("10.0.0.1"), "CONTENT-001");

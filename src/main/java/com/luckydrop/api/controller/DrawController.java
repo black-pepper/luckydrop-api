@@ -4,6 +4,7 @@ import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
 import com.luckydrop.api.common.response.ApiResponse;
 import com.luckydrop.api.domain.content.dto.ParticipantContentDetailResponse;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationAccessRequest;
 import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
@@ -50,7 +51,8 @@ public class DrawController {
     private final RewardService rewardService;
 
     @Operation(operationId = "verifyInvitation", summary = "초대 코드 검증",
-            description = "사용 횟수를 차감하지 않는다. DRAW에서 인증된 참가자의 접속 이력을 기록한다.")
+            description = "사용 횟수를 차감하지 않는다. DRAW에서 인증된 참가자의 접속 이력을 기록한다. "
+                    + "전환 기간의 VERSUS 요청은 /versus/verify와 한도를 공유한다.")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
             description = "초대 코드 검증 성공", useReturnTypeSchema = true)
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
@@ -75,9 +77,18 @@ public class DrawController {
             @PathVariable @NotBlank String contentCode,
             @RequestBody @Valid InvitationAccessRequest request) {
         String invitationCode = InvitationCode.normalizeCode(request.invitationCode());
-        drawRateLimitService.checkVerificationRequest(httpServletRequest, contentCode, invitationCode);
-        return privateResponse(contentService.verifyInvitation(contentCode, invitationCode,
-                type -> drawRateLimitService.rememberContentType(contentCode, type)));
+        ContentType type = drawRateLimitService.knownContentType(contentCode);
+        if (type == null) {
+            drawRateLimitService.checkUnclassifiedLookup(httpServletRequest, contentCode);
+            type = contentService.findActiveType(contentCode);
+            drawRateLimitService.rememberContentType(contentCode, type);
+        }
+        if (type == ContentType.VERSUS) {
+            drawRateLimitService.checkVersusVerificationRequest(httpServletRequest, contentCode, invitationCode);
+        } else {
+            drawRateLimitService.checkInvitationCodeRequest(httpServletRequest, contentCode, invitationCode);
+        }
+        return privateResponse(contentService.verifyInvitation(contentCode, invitationCode, type));
     }
 
     @Operation(operationId = "executeRewardDraw", summary = "추첨 실행", description = "콘텐츠 코드와 초대 코드를 함께 받아 해당 참가자 기준으로 실제 추첨을 수행한다.")

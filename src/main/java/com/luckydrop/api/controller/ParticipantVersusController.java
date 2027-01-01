@@ -1,10 +1,14 @@
 package com.luckydrop.api.controller;
 
 import com.luckydrop.api.common.response.ApiResponse;
+import com.luckydrop.api.domain.content.entity.ContentType;
+import com.luckydrop.api.domain.invitationcode.dto.InvitationAccessRequest;
+import com.luckydrop.api.domain.invitationcode.dto.InvitationVerifyResponse;
 import com.luckydrop.api.domain.invitationcode.entity.InvitationCode;
 import com.luckydrop.api.domain.versus.dto.VersusRequest;
 import com.luckydrop.api.domain.versus.dto.VersusResponse;
 import com.luckydrop.api.domain.versus.entity.VersusRules.Side;
+import com.luckydrop.api.service.ContentService;
 import com.luckydrop.api.service.DrawRateLimitService;
 import com.luckydrop.api.service.VersusCommandService;
 import com.luckydrop.api.service.VersusEventService;
@@ -18,6 +22,7 @@ import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -42,6 +47,33 @@ public class ParticipantVersusController {
     private final VersusQueryService queries;
     private final VersusEventService events;
     private final VersusLifecycleService lifecycle;
+    private final ContentService contentService;
+
+    @PostMapping("/verify")
+    @Operation(operationId = "verifyVersusInvitation", summary = "VS 게임 초대 코드 검증",
+            description = "게임 입장이나 플레이 권한을 부여하지 않는다. 공통 검증 경로의 VERSUS 요청과 한도를 공유한다.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+            description = "VALIDATION_FAILED, CONTENT_TYPE_INVALID, CODE_INACTIVE 또는 CODE_EXPIRED",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
+            description = "CONTENT_NOT_FOUND 또는 CODE_NOT_FOUND",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+            description = "RATE_LIMIT_EXCEEDED. Retry-After 초 동안 기다린 뒤 다시 요청한다.",
+            headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
+    public ResponseEntity<ApiResponse<InvitationVerifyResponse.Versus>> verify(HttpServletRequest servlet,
+            @PathVariable @NotBlank String contentCode, @RequestBody @Valid InvitationAccessRequest request) {
+        String invitationCode = InvitationCode.normalizeCode(request.invitationCode());
+        limits.checkVersusVerificationRequest(servlet, contentCode, invitationCode);
+        var verified = contentService.verifyVersusInvitation(contentCode, invitationCode);
+        limits.rememberContentType(contentCode, ContentType.VERSUS);
+        return response(verified);
+    }
 
     @GetMapping("/state")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "성공", useReturnTypeSchema = true)
