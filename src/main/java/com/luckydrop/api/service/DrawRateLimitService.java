@@ -4,6 +4,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.luckydrop.api.common.exception.DrawEventException;
 import com.luckydrop.api.common.exception.ErrorCode;
+import com.luckydrop.api.domain.content.entity.ContentType;
 import com.luckydrop.api.security.SecurityProperties;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
@@ -14,10 +15,12 @@ import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 @Service
 public class DrawRateLimitService {
@@ -27,11 +30,23 @@ public class DrawRateLimitService {
     private static final String X_FORWARDED_FOR = "X-Forwarded-For";
 
     private final SecurityProperties.DrawRateLimit properties;
+    private final SecurityProperties.VersusRateLimit versusProperties;
+    private final Cache<RateLimitKey, Boolean> versusConfirmed;
+    private final Cache<String, ContentType> contentTypes;
     private final Cache<RateLimitKey, Bucket> buckets;
     private final Cache<String, Object> consumeLocks;
 
     public DrawRateLimitService(SecurityProperties securityProperties) {
         this.properties = securityProperties.getDrawRateLimit();
+        this.versusProperties = securityProperties.getVersusRateLimit();
+        this.versusConfirmed = Caffeine.newBuilder()
+                .maximumSize(this.properties.getBucketCacheMaxSize())
+                .expireAfterWrite(bucketTtl())
+                .build();
+        this.contentTypes = Caffeine.newBuilder()
+                .maximumSize(this.properties.getBucketCacheMaxSize())
+                .expireAfterAccess(bucketTtl())
+                .build();
         this.buckets = Caffeine.newBuilder()
                 .maximumSize(this.properties.getBucketCacheMaxSize())
                 .expireAfterAccess(bucketTtl())
@@ -42,31 +57,75 @@ public class DrawRateLimitService {
                 .build();
     }
 
-    public void checkContentDetail(HttpServletRequest request, String contentCode) {
+    public boolean checkContentDetail(HttpServletRequest request, String contentCode) {
         if (!properties.isEnabled()) {
-            return;
+            return false;
         }
 
-        String clientIp = resolveClientIp(request);
-        consumeAll(clientIp, commonRules(clientIp, contentCode));
+        ContentType type = knownContentType(contentCode);
+        if (type == null) {
+            checkUnclassifiedLookup(request, contentCode);
+            return true;
+        }
+        checkTypedContentDetail(request, contentCode, type);
+        return false;
     }
 
-    public void checkContentLookupBudget(HttpServletRequest request, String contentCode) {
+    public void finishContentDetail(HttpServletRequest request, String contentCode, ContentType type) {
+        rememberContentType(contentCode, type);
+        checkTypedContentDetail(request, contentCode, type);
+    }
+
+    public ContentType knownContentType(String contentCode) {
+        return contentTypes.getIfPresent(contentCode);
+    }
+
+    public void rememberContentType(String contentCode, ContentType type) {
+        if (properties.isEnabled() && type != null) {
+            // A type hint never replaces live content and invitation checks.
+            contentTypes.put(contentCode, type);
+        }
+    }
+
+    public void checkUnclassifiedLookup(HttpServletRequest request, String contentCode) {
         if (!properties.isEnabled()) {
             return;
         }
-        String clientIp = resolveClientIp(request);
-        // Reject exhausted common buckets before the content lookup without charging the request twice.
-        List<RateLimitRule> rules = commonRules(clientIp, contentCode);
-        long waitNanos = rules.stream().filter(RateLimitRule::isEnabled)
-                .map(rule -> buckets.getIfPresent(rule.key()))
-                .filter(Objects::nonNull)
-                .mapToLong(this::nanosUntilAvailable)
-                .max()
-                .orElse(0L);
-        if (waitNanos > 0) {
-            throw rateLimitExceeded(waitNanos);
+        String ip = resolveClientIp(request);
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.UNCLASSIFIED_IP, ip, null, null,
+                        properties.getUnclassifiedIpPerMinute()),
+                new RateLimitRule(RateLimitType.UNCLASSIFIED_CONTENT, ip, contentCode, null,
+                        properties.getUnclassifiedIpContentPerMinute())));
+    }
+
+    private void checkTypedContentDetail(HttpServletRequest request, String contentCode, ContentType type) {
+        String ip = resolveClientIp(request);
+        if (type == ContentType.VERSUS) {
+            consumeAll(ip, List.of(
+                    new RateLimitRule(RateLimitType.VERSUS_DETAIL_IP, ip, null, null,
+                            properties.getVersusDetailIpPerMinute()),
+                    new RateLimitRule(RateLimitType.VERSUS_DETAIL_CONTENT, ip, contentCode, null,
+                            properties.getVersusDetailIpContentPerMinute())));
+            return;
         }
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.IP, ip, null, null, properties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT, ip, contentCode, null, properties.getIpContentPerMinute())));
+    }
+
+    public void checkVersusVerificationRequest(HttpServletRequest request, String contentCode, String invitationCode) {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        String ip = resolveClientIp(request);
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.VERSUS_VERIFY_IP, ip, null, null,
+                        properties.getVersusVerifyIpPerMinute()),
+                new RateLimitRule(RateLimitType.VERSUS_VERIFY_CONTENT, ip, contentCode, null,
+                        properties.getVersusVerifyIpContentPerMinute()),
+                new RateLimitRule(RateLimitType.VERSUS_VERIFY_INVITATION, ip, contentCode, invitationCode,
+                        properties.getVersusVerifyIpContentInvitationPerMinute())));
     }
 
     public void checkInvitationCodeRequest(HttpServletRequest request, String contentCode, String invitationCode) {
@@ -74,18 +133,12 @@ public class DrawRateLimitService {
             return;
         }
 
-        String clientIp = resolveClientIp(request);
-        consumeAll(clientIp, List.of(
-                new RateLimitRule(RateLimitType.IP, clientIp, null, null, properties.getIpPerMinute()),
-                new RateLimitRule(RateLimitType.IP_CONTENT, clientIp, contentCode, null, properties.getIpContentPerMinute()),
-                new RateLimitRule(
-                        RateLimitType.IP_CONTENT_INVITATION,
-                        clientIp,
-                        contentCode,
-                        invitationCode,
-                        properties.getIpContentInvitationPerMinute()
-                )
-        ));
+        String ip = resolveClientIp(request);
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.IP, ip, null, null, properties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT, ip, contentCode, null, properties.getIpContentPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT_INVITATION, ip, contentCode, invitationCode,
+                        properties.getIpContentInvitationPerMinute())));
     }
 
     public void checkExecuteRequest(HttpServletRequest request, String contentCode, String invitationCode) {
@@ -114,11 +167,39 @@ public class DrawRateLimitService {
         ));
     }
 
-    private List<RateLimitRule> commonRules(String clientIp, String contentCode) {
-        return List.of(
-                new RateLimitRule(RateLimitType.IP, clientIp, null, null, properties.getIpPerMinute()),
-                new RateLimitRule(RateLimitType.IP_CONTENT, clientIp, contentCode, null, properties.getIpContentPerMinute())
-        );
+    public <T> T playVersus(HttpServletRequest request, String contentCode, String invitationCode,
+                            Supplier<T> operation) {
+        if (!versusProperties.isEnabled()) {
+            return operation.get();
+        }
+        String ip = resolveClientIp(request);
+        RateLimitRule invitation = new RateLimitRule(RateLimitType.VERSUS_INVITATION, ip, contentCode,
+                invitationCode, versusProperties.getIpContentInvitationPerMinute());
+        RateLimitKey key = invitation.key();
+        var rules = new ArrayList<>(List.of(
+                new RateLimitRule(RateLimitType.VERSUS_IP, ip, null, null, versusProperties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.VERSUS_CONTENT, ip, contentCode, null, versusProperties.getIpContentPerMinute()),
+                invitation));
+        if (versusConfirmed.getIfPresent(key) == null) {
+            rules.add(new RateLimitRule(RateLimitType.VERSUS_UNCONFIRMED_IP, ip, null, null,
+                    versusProperties.getUnconfirmedIpPerMinute()));
+            rules.add(new RateLimitRule(RateLimitType.VERSUS_UNCONFIRMED_CONTENT, ip, contentCode, null,
+                    versusProperties.getUnconfirmedIpContentPerMinute()));
+        }
+        consumeAll(ip, rules);
+        try {
+            // The cache only selects a rate policy. Every operation still authorizes against the database.
+            T result = operation.get();
+            versusConfirmed.put(key, true);
+            return result;
+        } catch (DrawEventException failure) {
+            switch (failure.getErrorCode()) {
+                case CONTENT_NOT_FOUND, CONTENT_TYPE_INVALID, CODE_NOT_FOUND, CODE_INACTIVE, CODE_EXPIRED ->
+                        versusConfirmed.invalidate(key);
+                default -> { }
+            }
+            throw failure;
+        }
     }
 
     private long nanosUntilAvailable(Bucket bucket) {
@@ -148,15 +229,22 @@ public class DrawRateLimitService {
 
         Object consumeLock = consumeLocks.get(clientIp, ignored -> new Object());
         synchronized (consumeLock) {
-            List<Bucket> activeBuckets = activeRules.stream()
-                    .map(rule -> buckets.get(rule.key(), ignored -> newBucket(rule.limit())))
-                    .toList();
+            List<RateLimitKey> keys = activeRules.stream().map(RateLimitRule::key).toList();
+            List<Bucket> activeBuckets = new ArrayList<>(keys.stream().map(buckets::getIfPresent).toList());
             long nanosToWaitForRefill = activeBuckets.stream()
+                    .filter(Objects::nonNull)
                     .mapToLong(this::nanosUntilAvailable)
                     .max()
                     .orElse(0L);
             if (nanosToWaitForRefill > 0) {
                 throw rateLimitExceeded(nanosToWaitForRefill);
+            }
+            // Only admitted requests can allocate buckets for new content or invitation keys.
+            for (int i = 0; i < keys.size(); i++) {
+                if (activeBuckets.get(i) == null) {
+                    int limit = activeRules.get(i).limit();
+                    activeBuckets.set(i, buckets.get(keys.get(i), ignored -> newBucket(limit)));
+                }
             }
             boolean consumed = activeBuckets.stream().allMatch(bucket -> bucket.tryConsume(1));
             if (!consumed) {
@@ -201,7 +289,19 @@ public class DrawRateLimitService {
         IP,
         IP_CONTENT,
         IP_CONTENT_INVITATION,
-        EXECUTE_IP_CONTENT
+        EXECUTE_IP_CONTENT,
+        VERSUS_DETAIL_IP,
+        VERSUS_DETAIL_CONTENT,
+        UNCLASSIFIED_IP,
+        UNCLASSIFIED_CONTENT,
+        VERSUS_VERIFY_IP,
+        VERSUS_VERIFY_CONTENT,
+        VERSUS_VERIFY_INVITATION,
+        VERSUS_IP,
+        VERSUS_CONTENT,
+        VERSUS_INVITATION,
+        VERSUS_UNCONFIRMED_IP,
+        VERSUS_UNCONFIRMED_CONTENT
     }
 
     private record RateLimitKey(

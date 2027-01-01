@@ -97,6 +97,10 @@ public class Content {
         return type == ContentType.MESSAGE;
     }
 
+    public boolean isVersus() {
+        return type == ContentType.VERSUS;
+    }
+
     public void requireRewardType() {
         requireType(ContentType.DRAW);
     }

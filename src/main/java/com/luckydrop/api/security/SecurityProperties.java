@@ -15,6 +15,7 @@ public class SecurityProperties {
 
     private final Cors cors = new Cors();
     private final DrawRateLimit drawRateLimit = new DrawRateLimit();
+    private final VersusRateLimit versusRateLimit = new VersusRateLimit();
     private final Jwt jwt = new Jwt();
     private final Supabase supabase = new Supabase();
     private List<String> publicPaths = new ArrayList<>();
@@ -34,8 +35,26 @@ public class SecurityProperties {
         private long bucketCacheMaxSize = 100_000;
         private int ipPerMinute = 120;
         private int ipContentPerMinute = 30;
+        private int versusDetailIpPerMinute = 240;
+        private int versusDetailIpContentPerMinute = 120;
+        private int unclassifiedIpPerMinute = 240;
+        private int unclassifiedIpContentPerMinute = 120;
+        private int versusVerifyIpPerMinute = 240;
+        private int versusVerifyIpContentPerMinute = 120;
+        private int versusVerifyIpContentInvitationPerMinute = 10;
         private int ipContentInvitationPerMinute = 10;
         private int executeIpContentPerMinute = 10;
+    }
+
+    @Getter
+    @Setter
+    public static class VersusRateLimit {
+        private boolean enabled = true;
+        private int ipPerMinute = 2400;
+        private int ipContentPerMinute = 1800;
+        private int ipContentInvitationPerMinute = 180;
+        private int unconfirmedIpPerMinute = 240;
+        private int unconfirmedIpContentPerMinute = 120;
     }
 
     @Getter

@@ -19,7 +19,7 @@ public class InvitationCodeCreateRequest {
     @NotBlank(message = "초대 이름을 입력해 주세요.")
     private String name;
 
-    @Schema(description = "MESSAGE는 생략 가능하며 입력값을 무시하고 1로 저장한다. DRAW는 필수이며 0 이상이어야 한다.")
+    @Schema(description = "MESSAGE는 생략 가능하며 입력값을 무시하고 1로 저장한다. DRAW는 필수이며 0 이상이어야 한다. VERSUS는 입력값을 무시하고 0으로 저장한다.")
     private Integer allowedDrawCount;
 
     private OffsetDateTime expiresAt;
