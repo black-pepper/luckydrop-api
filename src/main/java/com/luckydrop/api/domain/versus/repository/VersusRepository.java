@@ -150,6 +150,26 @@ public class VersusRepository {
         return query.getResultList();
     }
 
+    public List<VersusChat> participantChats(long matchId, Long optionId, VersusChat anchor, int limit) {
+        String side = optionId == null ? "" : " and optionId = :optionId";
+        String cursor = anchor == null ? "" : " and (createdAt < :at or (createdAt = :at and id < :before))";
+        var query = em.createQuery("from VersusChat where matchId = :id and hiddenAt is null"
+                        + side + cursor + " order by createdAt desc, id desc", VersusChat.class)
+                .setParameter("id", matchId).setMaxResults(limit);
+        if (optionId != null) {
+            query.setParameter("optionId", optionId);
+        }
+        if (anchor != null) {
+            query.setParameter("at", anchor.getCreatedAt()).setParameter("before", anchor.getId());
+        }
+        return query.getResultList();
+    }
+
+    public long visibleChatCount(long matchId) {
+        return em.createQuery("select count(*) from VersusChat where matchId = :id and hiddenAt is null", Long.class)
+                .setParameter("id", matchId).getSingleResult();
+    }
+
     public List<VersusChat> moderationChats(long matchId, int limit) {
         return em.createQuery("""
                 from VersusChat where matchId = :id and hiddenAt is null order by id desc

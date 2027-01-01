@@ -11,6 +11,7 @@ import com.luckydrop.api.service.VersusEventService;
 import com.luckydrop.api.service.VersusLifecycleService;
 import com.luckydrop.api.service.VersusQueryService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -49,7 +50,8 @@ public class ParticipantVersusController {
             headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
-    @Operation(operationId = "getVersusParticipantState", summary = "VS 게임 참여자 상태 조회")
+    @Operation(operationId = "getVersusParticipantState", summary = "VS 게임 참여자 실시간 상태 조회",
+            description = "현재 대결의 공개 집계·닉네임·최신 채팅과 요청자 본인의 투표 상태를 반환한다.")
     public ResponseEntity<ApiResponse<VersusResponse.ParticipantState>> state(HttpServletRequest servlet,
             @PathVariable String contentCode, @RequestHeader(INVITATION_HEADER) String invitationCode) {
         return response(play(servlet, contentCode, invitationCode, invitation -> {
@@ -139,14 +141,21 @@ public class ParticipantVersusController {
             headers = @Header(name = HttpHeaders.RETRY_AFTER, schema = @Schema(type = "integer")),
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
-    @Operation(operationId = "getVersusParticipantChats", summary = "참여자의 종료된 VS 게임 채팅 이력 조회")
-    public ResponseEntity<ApiResponse<VersusResponse.ChatPage>> chats(HttpServletRequest servlet,
+    @Operation(operationId = "getVersusParticipantChats", summary = "VS 게임 참여자의 대결 채팅 이력 조회",
+            description = "현재 대결의 양쪽 채팅을 승인 시각의 역순으로 반환한다. 종료 결과는 side를 지정해 확정 대결을 조회한다. "
+                    + "상태 리비전이 바뀌면 저장된 이력 페이지를 다시 조회한다.")
+    public ResponseEntity<ApiResponse<VersusResponse.ParticipantChatPage>> chats(HttpServletRequest servlet,
             @PathVariable String contentCode, @PathVariable UUID matchCode,
-            @RequestHeader(INVITATION_HEADER) String invitationCode, @RequestParam Side side,
-            @RequestParam(required = false) UUID cursor) {
+            @RequestHeader(INVITATION_HEADER) String invitationCode,
+            @Parameter(description = "생략 시 양쪽 채팅, 지정 시 해당 진영만 조회")
+            @RequestParam(required = false) Side side,
+            @Parameter(description = "이전 페이지 또는 상태 응답의 nextCursor. 커서보다 오래된 항목만 반환")
+            @RequestParam(required = false) UUID cursor,
+            @Parameter(description = "페이지 크기. 기본 20건, 최대 50건")
+            @RequestParam(required = false) Integer limit) {
         return response(play(servlet, contentCode, invitationCode, invitation -> {
             lifecycle.reconcile(contentCode);
-            return queries.participantChats(contentCode, invitation, matchCode, side, cursor);
+            return queries.participantChats(contentCode, invitation, matchCode, side, cursor, limit);
         }));
     }
 
@@ -161,7 +170,8 @@ public class ParticipantVersusController {
                     schema = @Schema(ref = "#/components/schemas/ApiResponseVoid")))
     @Operation(operationId = "subscribeVersusParticipant", summary = "VS 게임 참여 입장 및 참여자 상태 SSE 구독",
             description = "최초 snapshot과 이후 state 이벤트는 참여자 상태 스키마를 사용한다. 대기 취소 시 기존 연결은 종료된다. "
-                    + "다시 개방되면 새 연결의 snapshot을 받은 뒤 조작한다.")
+                    + "다시 개방되면 새 연결의 snapshot을 받은 뒤 조작한다. snapshot/state는 현재 대결의 전체 득표·닉네임과 "
+                    + "최신 채팅을 담는다. 리비전 변경 시 저장된 이력은 현재 대결의 채팅 조회 API로 갱신한다.")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
             description = "VERSUS_CONFLICT. 대기 미개방, 입장 중 대기 취소, 또는 현재 입장할 수 없는 게임 상태.",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,

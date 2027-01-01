@@ -19,6 +19,7 @@ import jakarta.servlet.AsyncContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestReporter;
 import org.mockito.Mockito;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,6 +60,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -735,12 +738,251 @@ class VersusApiIntegrationTest {
         action(game, Action.COMPLETE, 4, null, 200);
         String path = playerPath(game) + "/matches/" + match + "/chats";
         var first = data(player(get(path).param("side", "A"), guest.code()), 200);
-        assertThat(first.path("items").size()).isEqualTo(30);
+        assertThat(first.path("items").size()).isEqualTo(20);
         String cursor = first.path("nextCursor").asString();
         assertThat(data(player(get(path).param("side", "A").param("cursor", cursor), guest.code()), 200)
-                .path("items").size()).isOne();
+                .path("items").size()).isEqualTo(11);
         assertThat(data(player(get(path).param("side", "B"), guest.code()), 200).path("items").size()).isZero();
         data(player(get(path).param("side", "B").param("cursor", cursor), guest.code()), 404);
+    }
+
+    @Test
+    void participantStreamsSharePublicQueriesAndKeepVoteMetadataPrivate(TestReporter reporter) throws Exception {
+        String game = newBalance(Map.of("mode", "BALANCE"));
+        data(owner(put(managerPath(game) + "/config"), Map.of("mode", "BALANCE", "expectedControlVersion", 0,
+                "questions", List.of(Map.of("question", "First?", "a", "Left", "b", "Right"),
+                        Map.of("question", "Second?", "a", "Up", "b", "Down")))), 200);
+        var author = invite(game, "Author");
+        var reader = invite(game, "Reader");
+        var outsider = invite(game, "Outsider");
+        action(game, Action.OPEN_LOBBY, 1, null, 200);
+        var originalAuthorStream = subscribe(game, author.code(), 200);
+        var started = action(game, Action.START, 2, null, 200);
+        String match = started.path("currentMatchCode").asString();
+        participantFrame(originalAuthorStream, started.path("revision").asLong());
+        var authorStream = subscribe(game, author.code(), 200);
+        var readerStream = subscribe(game, reader.code(), 200);
+        var secondTab = subscribe(game, reader.code(), 200);
+        String statePath = playerPath(game) + "/state";
+        String chatPath = playerPath(game) + "/matches/" + match + "/chats";
+        var empty = data(player(get(statePath), reader.code()), 200);
+        assertThat(empty.path("liveTally").path("noResponses").asBoolean()).isTrue();
+        assertThat(empty.path("liveTally").path("aRatio").isNull()).isTrue();
+
+        long contentId = contentRepository.findByCodeWithUser(game).orElseThrow().getId();
+        long matchId = jdbc.queryForObject("select current_match_id from versus_games where content_id = ?", Long.class, contentId);
+        Mockito.clearInvocations(versusRepository);
+        String voteRequest = UUID.randomUUID().toString();
+        var accepted = vote(game, author.code(), match, "A", 0, voteRequest, 200);
+        long votedRevision = accepted.path("revision").asLong();
+        var publicVote = participantFrame(readerStream, votedRevision);
+        assertThat(participantFrame(secondTab, votedRevision)).isEqualTo(publicVote);
+        var privateVote = participantFrame(authorStream, votedRevision);
+        assertThat(participantFrame(originalAuthorStream, votedRevision)).isEqualTo(privateVote);
+        assertThat(privateVote.path("lastRequestId").asString()).isEqualTo(voteRequest);
+        assertThat(privateVote.path("side").asString()).isEqualTo("A");
+        assertThat(publicVote.path("lastRequestId").isNull()).isTrue();
+        assertThat(publicVote.path("side").isNull()).isTrue();
+        assertThat(publicVote.path("voteVersion").asLong()).isZero();
+        assertThat(publicVote.path("aLive").path("nicknames").get(0).asString()).isEqualTo("Author");
+        assertThat(publicVote.path("liveTally").path("aRatio").asDouble()).isEqualTo(1.0);
+        assertThat(publicVote.toString()).doesNotContain(voteRequest, author.code(), reader.code(), "invitationId", "controlVersion");
+        Mockito.verify(versusRepository, times(1)).liveNicknames(matchId);
+        Mockito.verify(versusRepository, times(1)).visibleChatCount(matchId);
+        Mockito.verify(versusRepository, times(1)).participantChats(matchId, null, null, 20);
+        Mockito.verify(versusRepository, times(2)).vote(matchId, reader.id());
+        Mockito.verify(versusRepository, times(3)).vote(matchId, author.id()); // One command read and two SSE reads.
+        reporter.publishEntry("refresh", "4 SSE subscriptions, 2 invitation codes, "
+                + "1 liveNicknames + 1 visibleChatCount + 1 participantChats repository call");
+
+        Mockito.clearInvocations(versusRepository);
+        var posted = chat(game, author.code(), match, UUID.randomUUID().toString(), 200);
+        String originalChat = posted.path("chatCode").asString();
+        long chatRevision = posted.path("revision").asLong();
+        var chatState = participantFrame(readerStream, chatRevision);
+        participantFrame(authorStream, chatRevision);
+        participantFrame(originalAuthorStream, chatRevision);
+        participantFrame(secondTab, chatRevision);
+        Mockito.verify(versusRepository, times(1)).liveNicknames(matchId);
+        Mockito.verify(versusRepository, times(1)).visibleChatCount(matchId);
+        Mockito.verify(versusRepository, times(1)).participantChats(matchId, null, null, 20);
+        Mockito.verify(versusRepository, times(1)).authors(List.of(author.id()));
+        reporter.publishEntry("refreshWithChat", "Same subscriptions, plus 1 shared authors lookup with one visible chat");
+        reporter.publishEntry("sseSnapshot", participantFrame(subscribe(game, reader.code(), 200), chatRevision).toString());
+        reporter.publishEntry("sseState", chatState.toString());
+        reporter.publishEntry("rest", body(execute(player(get(statePath), reader.code()))).toString());
+        reporter.publishEntry("history", body(execute(player(get(chatPath), reader.code()))).toString());
+
+        long changed = vote(game, author.code(), match, "B", 1, UUID.randomUUID().toString(), 200).path("revision").asLong();
+        var changedState = participantFrame(readerStream, changed);
+        assertThat(changedState.path("aLive").path("count").asLong()).isZero();
+        assertThat(changedState.path("bLive").path("count").asLong()).isOne();
+        var item = changedState.path("chatWindow").path("items").get(0);
+        assertThat(item.path("chatCode").asString()).isEqualTo(originalChat);
+        assertThat(item.path("side").asString()).isEqualTo("A");
+        long cancelled = vote(game, author.code(), match, null, 2, UUID.randomUUID().toString(), 200).path("revision").asLong();
+        assertThat(participantFrame(readerStream, cancelled).path("liveTally").path("noResponses").asBoolean()).isTrue();
+        vote(game, author.code(), match, "B", 3, UUID.randomUUID().toString(), 200);
+
+        long closed = action(game, Action.CLOSE, 3, match, 200).path("revision").asLong();
+        var finalState = participantFrame(readerStream, closed);
+        assertThat(finalState.propertyNames()).doesNotContain("aLive", "bLive", "liveTally");
+        assertThat(finalState.path("side").isNull()).isTrue();
+        assertThat(finalState.path("lastRequestId").isNull()).isTrue();
+        assertThat(finalState.path("voteVersion").asLong()).isZero();
+        assertThat(finalState.path("finalTally").path("bCount").asLong()).isOne();
+        assertThat(finalState.path("chatWindow").path("totalCount").asLong()).isOne();
+        reporter.publishEntry("closedState", finalState.toString());
+
+        long paused = action(game, Action.PAUSE, 4, match, 200).path("revision").asLong();
+        assertThat(participantFrame(readerStream, paused).path("chatWindow").path("totalCount").asLong()).isOne();
+        data(player(get(chatPath), outsider.code()), 409);
+        data(player(get(chatPath), reader.code()), 200);
+        action(game, Action.RESUME, 5, match, 200);
+        var next = action(game, Action.NEXT, 6, match, 200);
+        var nextState = participantFrame(readerStream, next.path("revision").asLong());
+        assertThat(nextState.path("currentMatchCode").asString()).isNotEqualTo(match);
+        assertThat(nextState.path("chatWindow").path("items").isEmpty()).isTrue();
+        data(player(get(chatPath), reader.code()), 404);
+    }
+
+    @Test
+    void participantChatCursorRecoversMissedMessagesAndInvalidatesOlderPages(TestReporter reporter) throws Exception {
+        String game = balance();
+        var first = invite(game, "First");
+        var second = invite(game, "Second");
+        var reader = invite(game, "Reader");
+        String match = start(game, first);
+        subscribe(game, second.code(), 200);
+        var original = subscribe(game, reader.code(), 200);
+        String readerState = playerPath(game) + "/state";
+        String path = playerPath(game) + "/matches/" + match + "/chats";
+        vote(game, first.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
+        vote(game, second.code(), match, "B", 0, UUID.randomUUID().toString(), 200);
+        var oldest = chat(game, first.code(), match, UUID.randomUUID().toString(), 200);
+        participantFrame(original, oldest.path("revision").asLong());
+        streams.remove(original.getRequest().getAsyncContext());
+        original.getRequest().getAsyncContext().complete();
+
+        String body = "가".repeat(80);
+        for (int i = 0; i < 26; i++) {
+            now.set(now.get().plusSeconds(3));
+            var ready = new CountDownLatch(2);
+            var send = new CountDownLatch(1);
+            try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                var writes = new ArrayList<Future<JsonNode>>();
+                for (var invitation : List.of(first, second)) {
+                    writes.add(workers.submit(() -> {
+                        ready.countDown();
+                        await(send);
+                        return data(player(json(post(path), Map.of("requestId", UUID.randomUUID(), "body", body)),
+                                invitation.code()), 200);
+                    }));
+                }
+                await(ready);
+                send.countDown();
+                for (var write : writes) {
+                    write.get(5, TimeUnit.SECONDS);
+                }
+            }
+        }
+
+        var rest = data(player(get(readerState), reader.code()), 200);
+        long revision = rest.path("revision").asLong();
+        var window = rest.path("chatWindow");
+        assertThat(window.path("items").size()).isEqualTo(20);
+        assertThat(window.path("totalCount").asLong()).isEqualTo(53);
+        var reconnected = subscribe(game, reader.code(), 200);
+        assertThat(participantFrame(reconnected, revision)).isEqualTo(rest);
+        var sse = reconnected.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(sse).contains("event:snapshot");
+        reporter.publishEntry("snapshot", "UTF-8 MockMvc SSE frame: " + reconnected.getResponse().getContentAsByteArray().length
+                + " bytes, 20/53 chats, 80 Korean characters per chat, 2 voters");
+
+        String cursor = window.path("nextCursor").asString();
+        var gap = data(player(get(path).param("cursor", cursor), reader.code()), 200);
+        assertThat(gap.path("items").size()).isEqualTo(20);
+        assertThat(gap.path("revision").asLong()).isEqualTo(revision);
+        String tailCursor = gap.path("nextCursor").asString();
+        var tail = data(player(get(path).param("cursor", tailCursor), reader.code()), 200);
+        assertThat(tail.path("items").size()).isEqualTo(13);
+        assertThat(tail.path("nextCursor").isNull()).isTrue();
+        var codes = new ArrayList<String>();
+        for (var page : List.of(window, gap, tail)) {
+            page.path("items").forEach(chat -> codes.add(chat.path("chatCode").asString()));
+        }
+        assertThat(codes).hasSize(53).doesNotHaveDuplicates().endsWith(oldest.path("chatCode").asString());
+
+        var atLimit = data(player(get(path).param("limit", "500"), reader.code()), 200);
+        assertThat(atLimit.path("items").size()).isEqualTo(50);
+        assertThat(data(player(get(path), reader.code()), 200).path("items")).isEqualTo(window.path("items"));
+        data(player(get(path).param("limit", "0"), reader.code()), 400);
+        data(player(get(path).param("cursor", UUID.randomUUID().toString()), reader.code()), 404);
+
+        var sameTime = data(player(get(path).param("limit", "1"), reader.code()), 200);
+        var following = data(player(get(path).param("limit", "1").param("cursor", sameTime.path("nextCursor").asString()),
+                reader.code()), 200);
+        var newer = sameTime.path("items").get(0);
+        var older = following.path("items").get(0);
+        assertThat(newer.path("createdAt")).isEqualTo(older.path("createdAt"));
+        assertThat(newer.path("chatCode")).isNotEqualTo(older.path("chatCode"));
+        assertThat(newer.path("side")).isNotEqualTo(older.path("side"));
+
+        // Oldest authored chat drops outside the window. Remove that author from the visible vote names as well.
+        vote(game, first.code(), match, null, 1, UUID.randomUUID().toString(), 200);
+        var prior = data(player(get(readerState), reader.code()), 200);
+        String oldCode = oldest.path("chatCode").asString();
+        data(owner(patch(managerPath(game) + "/chats/" + oldCode), Map.of("hidden", true)), 200);
+        long hideRevision = prior.path("revision").asLong() + 1;
+        assertThat(participantFrame(reconnected, hideRevision).path("chatWindow").path("totalCount").asLong()).isEqualTo(52);
+        var refreshed = data(player(get(path).param("cursor", tailCursor), reader.code()), 200);
+        assertThat(refreshed.path("items").size()).isEqualTo(12);
+        assertThat(refreshed.toString()).doesNotContain(oldCode);
+
+        // The boundary remains usable if the exact message a client paged from was hidden.
+        data(owner(patch(managerPath(game) + "/chats/" + tailCursor), Map.of("hidden", true)), 200);
+        assertThat(data(player(get(path).param("cursor", tailCursor), reader.code()), 200).path("items"))
+                .isEqualTo(refreshed.path("items"));
+
+        // Approve one chat from an author absent from both the latest window and the live voter list.
+        var historyOnly = invite(game, "History only");
+        subscribe(game, historyOnly.code(), 200);
+        vote(game, historyOnly.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
+        now.set(START.plusSeconds(1));
+        String historical = chat(game, historyOnly.code(), match, UUID.randomUUID().toString(), 200).path("chatCode").asString();
+        vote(game, historyOnly.code(), match, null, 1, UUID.randomUUID().toString(), 200);
+        now.set(START.plusSeconds(90));
+        var beforeRename = data(player(get(readerState), reader.code()), 200);
+        long renamedRevision = beforeRename.path("revision").asLong() + 1;
+        updateInvitation(game, historyOnly, "History renamed", true);
+        assertThat(participantFrame(reconnected, renamedRevision).path("chatWindow")).isEqualTo(beforeRename.path("chatWindow"));
+        var renamed = data(player(get(path).param("cursor", tailCursor), reader.code()), 200);
+        assertThat(renamed.path("revision").asLong()).isEqualTo(renamedRevision);
+        assertThat(renamed.toString()).contains(historical, "History renamed").doesNotContain("History only");
+    }
+
+    private JsonNode participantFrame(MvcResult stream, long revision) throws Exception {
+        var frame = new AtomicReference<JsonNode>();
+        waitFor(() -> {
+            String content = stream.getResponse().getContentAsString(StandardCharsets.UTF_8);
+            int end = content.lastIndexOf("\n\n");
+            if (end < 0) {
+                return false;
+            }
+            for (String event : content.substring(0, end).split("\n\n")) {
+                if (!event.contains("\nid:" + revision + "\n")) {
+                    continue;
+                }
+                for (String line : event.split("\n")) {
+                    if (line.startsWith("data:")) {
+                        frame.set(mapper.readTree(line.substring(5)));
+                        return true;
+                    }
+                }
+            }
+            return false;
+        });
+        return frame.get();
     }
 
     @Test
@@ -772,7 +1014,7 @@ class VersusApiIntegrationTest {
 
         var state = data(player(get(playerPath(game) + "/state"), guest.code()), 200);
         assertThat(state.path("voteVersion").asLong()).isEqualTo(1);
-        assertThat(state.propertyNames()).doesNotContain("aLive", "aRecentChats", "controlVersion", "schedule", "finalTally");
+        assertThat(state.propertyNames()).doesNotContain("aRecentChats", "controlVersion", "schedule", "finalTally");
         var other = data(player(get(playerPath(game) + "/state"), spectator.code()), 200);
         assertThat(other.path("voteVersion").asLong()).isZero();
         var host = data(owner(get(managerPath(game) + "/state")), 200);
@@ -1133,12 +1375,21 @@ class VersusApiIntegrationTest {
         assertThat(event.path("description").asString()).contains("대기 취소", "snapshot");
         assertThat(event.path("responses").path("409").path("content").has("application/json")).isTrue();
         assertThat(event.path("responses").path("200").path("content").has("text/event-stream")).isTrue();
-        var chat = paths.path(participant + "/matches/{matchCode}/chats").path("post").path("responses").path("429");
+        var chatResource = paths.path(participant + "/matches/{matchCode}/chats");
+        var chatRead = chatResource.path("get");
+        assertThat(chatRead.path("operationId").asString()).isEqualTo("getVersusParticipantChats");
+        assertThat(chatRead.path("parameters").valueStream()
+                .filter(parameter -> parameter.path("in").asString().equals("query"))
+                .map(parameter -> parameter.path("name").asString()).toList())
+                .containsExactlyInAnyOrder("side", "cursor", "limit");
+        assertThat(schemas.path("ParticipantState").path("properties").propertyNames())
+                .contains("liveTally", "aLive", "bLive", "chatWindow");
+        var chat = chatResource.path("post").path("responses").path("429");
         var examples = chat.path("content").path("application/json").path("examples");
         assertThat(examples.propertyNames()).containsExactlyInAnyOrder("RATE_LIMIT_EXCEEDED", "VERSUS_CHAT_RATE_LIMIT");
         assertThat(examples.path("VERSUS_CHAT_RATE_LIMIT").path("value").path("fieldErrors").has("retryAt")).isTrue();
         for (var operation : List.of(event, paths.path(participant + "/state").path("get"),
-                paths.path(participant + "/matches/{matchCode}/chats").path("post"),
+                chatRead, chatResource.path("post"),
                 paths.path(PUBLIC + "/{contentCode}/verify").path("post"),
                 paths.path(PUBLIC + "/{contentCode}").path("get"))) {
             assertThat(operation.path("responses").path("429").path("headers").has("Retry-After")).isTrue();
