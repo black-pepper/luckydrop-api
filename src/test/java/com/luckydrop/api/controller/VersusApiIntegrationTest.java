@@ -158,88 +158,173 @@ class VersusApiIntegrationTest {
         }
     }
 
-    @Test
-    void sameIpCanLoadDetailVerifyAndEnterWithTwentyFiveCodes() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {25, 50})
+    void sameIpCanLoadDetailVerifyReadStateEnterAndReconnect(int participants) throws Exception {
         String game = balance();
+        String publicPath = PUBLIC + "/" + game;
+        String playPath = playerPath(game);
+        String ip = "192.0.2.88";
+        var guests = new ArrayList<Invitation>();
         action(game, Action.OPEN_LOBBY, 1, null, 200);
-        for (int i = 0; i < 25; i++) {
-            var guest = invite(game, "Guest");
-            assertThat(data(get(PUBLIC + "/" + game), 200).path("type").asString()).isEqualTo("VERSUS");
-            verify(game, guest.code());
-            var stream = subscribe(game, guest.code(), 200);
-            assertThat(stream.getResponse().getContentAsString()).contains("event:snapshot");
+        for (int i = 0; i < participants; i++) {
+            guests.add(invite(game, "Guest " + i));
         }
-        assertThat(countFor(game, "versus_admissions")).isEqualTo(25);
-        action(game, Action.START, 2, null, 200);
+
+        try (var executor = Executors.newFixedThreadPool(10)) {
+            var initialDetails = new ArrayList<Future<JsonNode>>();
+            for (int i = 0; i < participants; i++) {
+                initialDetails.add(executor.submit(() -> data(address(get(publicPath), ip), 200)));
+            }
+            for (var result : initialDetails) {
+                assertThat(result.get(10, TimeUnit.SECONDS).path("type").asString()).isEqualTo("VERSUS");
+            }
+        }
+
+        for (int i = 0; i < participants; i++) {
+            var guest = guests.get(i);
+            var verified = data(address(verifyRequest(i % 2 == 0 ? publicPath : playPath, guest.code()), ip), 200);
+            assertThat(verified.path("detail").path("nickname").asString()).isEqualTo("Guest " + i);
+            data(address(player(get(playPath + "/state"), guest.code()), ip), 200);
+        }
+        assertThat(countFor(game, "versus_admissions")).isZero();
+
+        for (var guest : guests) {
+            for (int connection = 0; connection < 2; connection++) {
+                var stream = execute(address(player(get(playPath + "/events").accept(MediaType.TEXT_EVENT_STREAM),
+                        guest.code()), ip));
+                assertThat(stream.getResponse().getStatus()).isEqualTo(200);
+                assertThat(stream.getResponse().getContentAsString()).contains("event:snapshot");
+                stream.getRequest().getAsyncContext().complete();
+            }
+            data(address(get(publicPath), ip), 200);
+            data(address(verifyRequest(playPath, guest.code()), ip), 200);
+        }
+        assertThat(countFor(game, "versus_admissions")).isEqualTo(participants);
     }
 
     @Test
-    void detailAndVerificationUseIndependentBucketsWithSharedIpLimit() throws Exception {
+    void versusDetailAndBothVerificationPathsHaveIndependentContentBudgets() throws Exception {
         String game = balance();
-        String path = PUBLIC + "/" + game;
-        var guests = List.of(invite(game, "First"), invite(game, "Second"),
-                invite(game, "Third"), invite(game, "Fourth"));
-        Mockito.clearInvocations(contentRepository);
+        String publicPath = PUBLIC + "/" + game;
+        String playPath = playerPath(game);
+        var guests = new ArrayList<Invitation>();
+        for (int i = 0; i < 12; i++) {
+            guests.add(invite(game, "Guest"));
+        }
         var limits = security.getDrawRateLimit();
         var oldWindow = limits.getWindow();
         try {
-            // Freeze refill over this test's duration while retaining production bucket capacities.
             limits.setWindow(Duration.ofDays(1));
             String ip = "192.0.2.71";
-            for (int i = 0; i < 60; i++) {
-                data(address(get(path), ip), 200);
+            Mockito.clearInvocations(contentRepository);
+            for (int i = 0; i < 120; i++) {
+                data(address(get(publicPath), ip), 200);
             }
-            assert429(execute(address(get(path), ip)), "RATE_LIMIT_EXCEEDED");
-            Mockito.verify(contentRepository, times(60)).findByCodeWithUser(game);
+            assert429(execute(address(get(publicPath), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(120)).findByCodeWithUser(game);
+
+            for (int i = 0; i < 120; i++) {
+                String verifyPath = i % 2 == 0 ? publicPath : playPath;
+                data(address(verifyRequest(verifyPath, guests.get(i / 10).code()), ip), 200);
+            }
+            String unused = freshCode();
+            assert429(execute(address(verifyRequest(publicPath, unused), ip)), "RATE_LIMIT_EXCEEDED");
+            assert429(execute(address(verifyRequest(playPath, unused), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(240)).findByCodeWithUser(game);
             Mockito.verify(contentRepository, times(0)).findActiveTypeByCode(game);
-
-            for (int i = 0; i < 30; i++) {
-                data(address(json(post(path + "/verify"),
-                        Map.of("invitationCode", guests.get(i / 10).code())), ip), 200);
-                if (i == 9) {
-                    assert429(execute(address(json(post(path + "/verify"),
-                            Map.of("invitationCode", guests.getFirst().code())), ip)), "RATE_LIMIT_EXCEEDED");
-                }
-            }
-            assert429(execute(address(json(post(path + "/verify"),
-                    Map.of("invitationCode", guests.getLast().code())), ip)), "RATE_LIMIT_EXCEEDED");
-            Mockito.verify(contentRepository, times(30)).findActiveTypeByCode(game);
-            for (int i = 0; i < 30; i++) {
-                data(address(get(PUBLIC + "/missing-" + i), ip), 404);
-            }
-            assert429(execute(address(get(PUBLIC + "/ip-budget-exhausted"), ip)), "RATE_LIMIT_EXCEEDED");
-            Mockito.verify(contentRepository, times(0)).findByCodeWithUser("ip-budget-exhausted");
-
-            String reverseIp = "192.0.2.72";
-            for (int i = 0; i < 30; i++) {
-                data(address(json(post(path + "/verify"),
-                        Map.of("invitationCode", guests.get(i / 10).code())), reverseIp), 200);
-            }
-            data(address(get(path), reverseIp), 200);
         } finally {
             limits.setWindow(oldWindow);
         }
     }
 
     @Test
-    void unclassifiedAndLegacyDetailAreBoundedBeforeLookup() throws Exception {
+    void concurrentOldAndNewVerificationShareNormalizedInvitationBudgetBeforeDatabaseAccess() throws Exception {
+        String game = balance();
+        String publicPath = PUBLIC + "/" + game;
+        String playPath = playerPath(game);
+        String code = invite(game, "Guest").code();
+        var limits = security.getDrawRateLimit();
+        var oldWindow = limits.getWindow();
+        try (var executor = Executors.newFixedThreadPool(16)) {
+            limits.setWindow(Duration.ofDays(1));
+            String ip = "192.0.2.72";
+            // The first legacy request resolves the type under the cold lookup budget.
+            Mockito.clearInvocations(contentRepository);
+            data(address(verifyRequest(publicPath, code), ip), 200);
+            Mockito.verify(contentRepository).findActiveTypeByCode(game);
+            Mockito.clearInvocations(contentRepository, versusRepository);
+            var start = new CountDownLatch(1);
+            var results = new ArrayList<Future<MvcResult>>();
+            for (int i = 0; i < 16; i++) {
+                String path = i % 2 == 0 ? publicPath : playPath;
+                results.add(executor.submit(() -> {
+                    await(start);
+                    return execute(address(verifyRequest(path, " " + code.toLowerCase(java.util.Locale.ROOT) + " "), ip));
+                }));
+            }
+            start.countDown();
+            int successes = 0;
+            for (var response : results) {
+                var result = response.get(10, TimeUnit.SECONDS);
+                if (result.getResponse().getStatus() == 200) {
+                    successes++;
+                } else {
+                    assert429(result, "RATE_LIMIT_EXCEEDED");
+                }
+            }
+            assertThat(successes).isEqualTo(9);
+            assert429(execute(address(verifyRequest(playPath, code), ip)), "RATE_LIMIT_EXCEEDED");
+            assert429(execute(address(verifyRequest(publicPath, code), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(0)).findActiveTypeByCode(game);
+            Mockito.verify(contentRepository, times(9)).findByCodeWithUser(game);
+            Mockito.verify(versusRepository, times(9)).dueGame(Mockito.eq(game), any(), any(), any());
+            data(address(verifyRequest(playPath, invite(game, "Another").code()), ip), 200);
+        } finally {
+            limits.setWindow(oldWindow);
+        }
+    }
+
+    @Test
+    void missingCodesShareBoundedPreLookupBudgetAcrossDetailAndCommonVerify() throws Exception {
+        var limits = security.getDrawRateLimit();
+        var oldWindow = limits.getWindow();
+        int oldContentLimit = limits.getUnclassifiedIpContentPerMinute();
+        int oldIpLimit = limits.getUnclassifiedIpPerMinute();
+        try {
+            limits.setWindow(Duration.ofDays(1));
+            limits.setUnclassifiedIpContentPerMinute(2);
+            limits.setUnclassifiedIpPerMinute(4);
+            String ip = "192.0.2.73";
+            String missing = "unknown-detail";
+            String path = PUBLIC + "/" + missing;
+            data(address(get(path), ip), 404);
+            data(address(verifyRequest(path, freshCode()), ip), 404);
+            assert429(execute(address(get(path), ip)), "RATE_LIMIT_EXCEEDED");
+            assert429(execute(address(verifyRequest(path, freshCode()), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository).findByCodeWithUser(missing);
+            Mockito.verify(contentRepository).findActiveTypeByCode(missing);
+
+            data(address(get(PUBLIC + "/other-detail"), ip), 404);
+            data(address(verifyRequest(PUBLIC + "/other-verify", freshCode()), ip), 404);
+            String overLimit = "unknown-over-limit";
+            assert429(execute(address(get(PUBLIC + "/" + overLimit), ip)), "RATE_LIMIT_EXCEEDED");
+            assert429(execute(address(verifyRequest(PUBLIC + "/" + overLimit, freshCode()), ip)), "RATE_LIMIT_EXCEEDED");
+            Mockito.verify(contentRepository, times(0)).findByCodeWithUser(overLimit);
+            Mockito.verify(contentRepository, times(0)).findActiveTypeByCode(overLimit);
+        } finally {
+            limits.setWindow(oldWindow);
+            limits.setUnclassifiedIpContentPerMinute(oldContentLimit);
+            limits.setUnclassifiedIpPerMinute(oldIpLimit);
+        }
+    }
+
+    @Test
+    void nonVersusDetailsAndVerificationStillShareGeneralContentBudget() throws Exception {
         var limits = security.getDrawRateLimit();
         var oldWindow = limits.getWindow();
         try {
             limits.setWindow(Duration.ofDays(1));
-            String missing = "unknown-detail";
-            String missingPath = PUBLIC + "/" + missing;
-            for (int i = 0; i < 15; i++) {
-                data(address(get(missingPath), "192.0.2.73"), 404);
-                data(address(json(post(missingPath + "/verify"),
-                        Map.of("invitationCode", freshCode())), "192.0.2.73"), 404);
-            }
-            assert429(execute(address(get(missingPath), "192.0.2.73")), "RATE_LIMIT_EXCEEDED");
-            assert429(execute(address(json(post(missingPath + "/verify"),
-                    Map.of("invitationCode", freshCode())), "192.0.2.73")), "RATE_LIMIT_EXCEEDED");
-            Mockito.verify(contentRepository, times(15)).findByCodeWithUser(missing);
-            Mockito.verify(contentRepository, times(15)).findActiveTypeByCode(missing);
-
             for (String type : List.of("DRAW", "MESSAGE", "QUIZ")) {
                 String code = data(owner(post(MANAGE), Map.of("type", type.equals("QUIZ") ? "DRAW" : type,
                         "title", "Legacy")), 200).path("code").asString();
@@ -248,22 +333,76 @@ class VersusApiIntegrationTest {
                     jdbc.update("update contents set type = 'QUIZ' where code = ?", code);
                 }
                 String path = PUBLIC + "/" + code;
-                var verification = execute(address(json(post(path + "/verify"),
-                        Map.of("invitationCode", guest.code())), "192.0.2.74"));
+                String ip = "192.0.2.74";
+                var wrongType = execute(address(verifyRequest(playerPath(code), guest.code()), ip));
+                assertThat(wrongType.getResponse().getStatus()).isEqualTo(400);
+                assertThat(body(wrongType).path("errorCode").asString()).isEqualTo("CONTENT_TYPE_INVALID");
+
+                var verification = execute(address(verifyRequest(path, guest.code()), ip));
                 assertThat(verification.getResponse().getStatus()).isEqualTo(type.equals("QUIZ") ? 400 : 200);
                 if (type.equals("QUIZ")) {
                     assertThat(body(verification).path("errorCode").asString()).isEqualTo("CONTENT_TYPE_INVALID");
+                } else {
+                    assertThat(body(verification).path("data").path("type").asString()).isEqualTo(type);
                 }
                 Mockito.clearInvocations(contentRepository);
                 for (int i = 0; i < 29; i++) {
-                    data(address(get(path), "192.0.2.74"), 200);
+                    data(address(get(path), ip), 200);
                 }
-                assert429(execute(address(get(path), "192.0.2.74")), "RATE_LIMIT_EXCEEDED");
+                assert429(execute(address(get(path), ip)), "RATE_LIMIT_EXCEEDED");
+                assert429(execute(address(verifyRequest(path, freshCode()), ip)), "RATE_LIMIT_EXCEEDED");
                 Mockito.verify(contentRepository, times(29)).findByCodeWithUser(code);
             }
         } finally {
             limits.setWindow(oldWindow);
         }
+    }
+
+    @Test
+    void dedicatedVerificationPreservesSuccessAndErrorContractsWithoutAdmission() throws Exception {
+        String game = balance();
+        String publicPath = PUBLIC + "/" + game;
+        String playPath = playerPath(game);
+        var guest = invite(game, "Guest");
+        var first = execute(verifyRequest(playPath, " " + guest.code().toLowerCase(java.util.Locale.ROOT) + " "));
+        assertThat(first.getResponse().getStatus()).isEqualTo(200);
+        assertThat(first.getResponse().getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(body(first)).isEqualTo(mapper.readTree("""
+                {"success":true,"data":{"type":"VERSUS","detail":{
+                    "mode":"BALANCE","status":"READY","lobbyOpen":false,"nickname":"Guest"}}}
+                """));
+        assertThat(body(first).path("data")).isEqualTo(data(verifyRequest(publicPath, guest.code()), 200));
+        assertThat(countFor(game, "versus_admissions")).isZero();
+        subscribe(game, guest.code(), 409);
+
+        String otherGame = balance();
+        assertVerificationError(verifyRequest(playerPath(otherGame), guest.code()), 404, "CODE_NOT_FOUND");
+        assertVerificationError(verifyRequest(playerPath("missing-game"), guest.code()), 404, "CONTENT_NOT_FOUND");
+        var invalid = assertVerificationError(verifyRequest(playPath, "INVALID CODE"), 400, "VALIDATION_FAILED");
+        assertThat(invalid.path("fieldErrors").path("invitationCode").asString()).isEqualTo(InvitationCode.CODE_FORMAT);
+        updateInvitation(game, guest, "Guest", false);
+        assertVerificationError(verifyRequest(playPath, guest.code()), 400, "CODE_INACTIVE");
+        updateInvitation(game, guest, "Guest", true);
+        jdbc.update("update invitation_codes set expires_at = ? where id = ?", OffsetDateTime.now(clock), guest.id());
+        assertVerificationError(verifyRequest(playPath, guest.code()), 400, "CODE_EXPIRED");
+        data(owner(delete(MANAGE + "/" + game + "/invitation-codes/" + guest.id())), 200);
+        assertVerificationError(verifyRequest(playPath, guest.code()), 404, "CODE_NOT_FOUND");
+        data(owner(delete(MANAGE + "/" + game)), 200);
+        assertVerificationError(verifyRequest(playPath, guest.code()), 404, "CONTENT_NOT_FOUND");
+        assertVerificationError(verifyRequest(publicPath, guest.code()), 404, "CONTENT_NOT_FOUND");
+    }
+
+    private JsonNode assertVerificationError(MockHttpServletRequestBuilder request, int status, String errorCode)
+            throws Exception {
+        var result = execute(request);
+        assertThat(result.getResponse().getStatus()).isEqualTo(status);
+        assertThat(result.getResponse().getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(result.getResponse().getHeader("Retry-After")).isNull();
+        var error = body(result);
+        assertThat(error.path("success").asBoolean()).isFalse();
+        assertThat(error.path("errorCode").asString()).isEqualTo(errorCode);
+        assertThat(error.has("data")).isFalse();
+        return error;
     }
 
     @Test
@@ -286,11 +425,12 @@ class VersusApiIntegrationTest {
 
             String match = start(game, guest);
             rate.setUnconfirmedIpContentPerMinute(1);
-            // Use a fresh content bucket for the cold-budget fixture.
             String coldGame = balance();
+            var coldGuest = invite(coldGame, "Cold guest");
             String coldState = playerPath(coldGame) + "/state";
+            data(verifyRequest(playerPath(coldGame), coldGuest.code()), 200);
             data(player(get(coldState), freshCode()), 404);
-            assert429(execute(player(get(coldState), freshCode())), "RATE_LIMIT_EXCEEDED");
+            assert429(execute(player(get(coldState), coldGuest.code())), "RATE_LIMIT_EXCEEDED");
 
             var accepted = vote(game, guest.code(), match, "A", 0, UUID.randomUUID().toString(), 200);
             assertThat(accepted.path("voteVersion").asLong()).isEqualTo(1);
@@ -348,6 +488,12 @@ class VersusApiIntegrationTest {
         assertThat(result.getResponse().getStatus()).isEqualTo(429);
         assertThat(body(result).path("errorCode").asString()).isEqualTo(code);
         assertThat(Integer.parseInt(result.getResponse().getHeader("Retry-After"))).isPositive();
+        assertThat(result.getResponse().getHeader("Cache-Control")).isEqualTo("no-store");
+        if (code.equals("RATE_LIMIT_EXCEEDED")) {
+            assertThat(body(result)).isEqualTo(mapper.readTree("""
+                    {"success":false,"message":"요청이 너무 많습니다. 잠시 후 다시 시도해주세요.","errorCode":"RATE_LIMIT_EXCEEDED"}
+                    """));
+        }
     }
 
     @Test
@@ -1114,7 +1260,7 @@ class VersusApiIntegrationTest {
     }
 
     @Test
-    void reconcilesBothOverdueTransitionsOnTheFirstStateRequest() throws Exception {
+    void dedicatedVerificationReconcilesBothOverdueTransitionsBeforeReturningStatus() throws Exception {
         String game = balance();
         var guest = invite(game, "Guest");
         action(game, Action.OPEN_LOBBY, 1, null, 200);
@@ -1124,6 +1270,8 @@ class VersusApiIntegrationTest {
         stream.getRequest().getAsyncContext().complete();
 
         now.set(START.plus(Duration.ofDays(91)));
+        assertThat(data(verifyRequest(playerPath(game), guest.code()), 200).path("detail").path("status").asString())
+                .isEqualTo("COMPLETED");
         var state = data(owner(get(managerPath(game) + "/state")), 200);
         assertThat(state.path("status").asString()).isEqualTo("COMPLETED");
         assertThat(state.path("controlVersion").asLong()).isEqualTo(5);
@@ -1343,6 +1491,12 @@ class VersusApiIntegrationTest {
         var openApi = body(execute(get("/v3/api-docs")));
         assertThat(openApi.path("paths").path(MANAGE + "/{contentCode}/versus/actions")
                 .path("post").path("operationId").asString()).isEqualTo("controlVersusGame");
+        var verify = openApi.path("paths").path(PUBLIC + "/{contentCode}/versus/verify").path("post");
+        assertThat(verify.path("operationId").asString()).isEqualTo("verifyVersusInvitation");
+        assertThat(verify.path("requestBody").path("content").path("application/json").path("schema")
+                .path("$ref").asString()).endsWith("/InvitationAccessRequest");
+        assertThat(verify.path("responses").propertyNames()).contains("200", "400", "404", "429");
+        assertThat(verify.path("responses").path("429").path("headers").has("Retry-After")).isTrue();
         var schemas = openApi.path("components").path("schemas");
         assertThat(schemas.path("InvitationVerifyResponse").path("discriminator").path("mapping").propertyNames())
                 .containsExactlyInAnyOrder("DRAW", "MESSAGE", "VERSUS");
@@ -1558,8 +1712,12 @@ class VersusApiIntegrationTest {
                 Map.of("name", name, "active", active)), 200);
     }
 
+    private MockHttpServletRequestBuilder verifyRequest(String path, String code) {
+        return json(post(path + "/verify"), Map.of("invitationCode", code));
+    }
+
     private JsonNode verify(String game, String code) throws Exception {
-        return data(json(post(PUBLIC + "/" + game + "/verify"), Map.of("invitationCode", code)), 200);
+        return data(verifyRequest(PUBLIC + "/" + game, code), 200);
     }
 
     private MvcResult subscribe(String game, String code, int status) throws Exception {

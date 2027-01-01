@@ -35,7 +35,13 @@ public class SecurityProperties {
         private long bucketCacheMaxSize = 100_000;
         private int ipPerMinute = 120;
         private int ipContentPerMinute = 30;
-        private int versusDetailIpContentPerMinute = 60;
+        private int versusDetailIpPerMinute = 240;
+        private int versusDetailIpContentPerMinute = 120;
+        private int unclassifiedIpPerMinute = 240;
+        private int unclassifiedIpContentPerMinute = 120;
+        private int versusVerifyIpPerMinute = 240;
+        private int versusVerifyIpContentPerMinute = 120;
+        private int versusVerifyIpContentInvitationPerMinute = 10;
         private int ipContentInvitationPerMinute = 10;
         private int executeIpContentPerMinute = 10;
     }

@@ -62,75 +62,83 @@ public class DrawRateLimitService {
             return false;
         }
 
-        String ip = resolveClientIp(request);
-        ContentType type = contentTypes.getIfPresent(contentCode);
-        // Bound unclassified reads before SQL, independently of the VS verification budget.
-        var contentRule = type == null
-                ? unclassifiedLookupRule(ip, contentCode)
-                : detailRule(ip, contentCode, type);
-        consumeAll(ip, List.of(
-                new RateLimitRule(RateLimitType.IP, ip, null, null, properties.getIpPerMinute()), contentRule));
-        return type == null;
+        ContentType type = knownContentType(contentCode);
+        if (type == null) {
+            checkUnclassifiedLookup(request, contentCode);
+            return true;
+        }
+        checkTypedContentDetail(request, contentCode, type);
+        return false;
     }
 
     public void finishContentDetail(HttpServletRequest request, String contentCode, ContentType type) {
         rememberContentType(contentCode, type);
-        String ip = resolveClientIp(request);
-        // The pre-query check already charged the shared IP bucket.
-        consumeAll(ip, List.of(detailRule(ip, contentCode, type)));
+        checkTypedContentDetail(request, contentCode, type);
+    }
+
+    public ContentType knownContentType(String contentCode) {
+        return contentTypes.getIfPresent(contentCode);
     }
 
     public void rememberContentType(String contentCode, ContentType type) {
         if (properties.isEnabled() && type != null) {
-            // Content type is immutable. The hint never replaces the live content or access query.
+            // A type hint never replaces live content and invitation checks.
             contentTypes.put(contentCode, type);
         }
     }
 
-    private RateLimitRule detailRule(String ip, String contentCode, ContentType type) {
-        if (type == ContentType.VERSUS) {
-            return new RateLimitRule(RateLimitType.VERSUS_DETAIL, ip, contentCode, null,
-                    properties.getVersusDetailIpContentPerMinute());
+    public void checkUnclassifiedLookup(HttpServletRequest request, String contentCode) {
+        if (!properties.isEnabled()) {
+            return;
         }
-        return new RateLimitRule(RateLimitType.IP_CONTENT, ip, contentCode, null, properties.getIpContentPerMinute());
+        String ip = resolveClientIp(request);
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.UNCLASSIFIED_IP, ip, null, null,
+                        properties.getUnclassifiedIpPerMinute()),
+                new RateLimitRule(RateLimitType.UNCLASSIFIED_CONTENT, ip, contentCode, null,
+                        properties.getUnclassifiedIpContentPerMinute())));
     }
 
-    private RateLimitRule unclassifiedLookupRule(String ip, String contentCode) {
-        return new RateLimitRule(RateLimitType.UNCLASSIFIED_LOOKUP, ip, contentCode, null,
-                properties.getIpContentPerMinute());
+    private void checkTypedContentDetail(HttpServletRequest request, String contentCode, ContentType type) {
+        String ip = resolveClientIp(request);
+        if (type == ContentType.VERSUS) {
+            consumeAll(ip, List.of(
+                    new RateLimitRule(RateLimitType.VERSUS_DETAIL_IP, ip, null, null,
+                            properties.getVersusDetailIpPerMinute()),
+                    new RateLimitRule(RateLimitType.VERSUS_DETAIL_CONTENT, ip, contentCode, null,
+                            properties.getVersusDetailIpContentPerMinute())));
+            return;
+        }
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.IP, ip, null, null, properties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT, ip, contentCode, null, properties.getIpContentPerMinute())));
     }
 
-    public void checkVerificationRequest(HttpServletRequest request, String contentCode, String invitationCode) {
-        checkInvitationCodeRequest(request, contentCode, invitationCode, true);
+    public void checkVersusVerificationRequest(HttpServletRequest request, String contentCode, String invitationCode) {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        String ip = resolveClientIp(request);
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.VERSUS_VERIFY_IP, ip, null, null,
+                        properties.getVersusVerifyIpPerMinute()),
+                new RateLimitRule(RateLimitType.VERSUS_VERIFY_CONTENT, ip, contentCode, null,
+                        properties.getVersusVerifyIpContentPerMinute()),
+                new RateLimitRule(RateLimitType.VERSUS_VERIFY_INVITATION, ip, contentCode, invitationCode,
+                        properties.getVersusVerifyIpContentInvitationPerMinute())));
     }
 
     public void checkInvitationCodeRequest(HttpServletRequest request, String contentCode, String invitationCode) {
-        checkInvitationCodeRequest(request, contentCode, invitationCode, false);
-    }
-
-    private void checkInvitationCodeRequest(HttpServletRequest request, String contentCode, String invitationCode,
-                                            boolean verify) {
         if (!properties.isEnabled()) {
             return;
         }
 
-        String clientIp = resolveClientIp(request);
-        var rules = new ArrayList<>(List.of(
-                new RateLimitRule(RateLimitType.IP, clientIp, null, null, properties.getIpPerMinute()),
-                new RateLimitRule(RateLimitType.IP_CONTENT, clientIp, contentCode, null, properties.getIpContentPerMinute()),
-                new RateLimitRule(
-                        RateLimitType.IP_CONTENT_INVITATION,
-                        clientIp,
-                        contentCode,
-                        invitationCode,
-                        properties.getIpContentInvitationPerMinute()
-                )
-        ));
-        if (verify && contentTypes.getIfPresent(contentCode) == null) {
-            // GET and verify share the pre-query budget while a content code is unclassified.
-            rules.add(unclassifiedLookupRule(clientIp, contentCode));
-        }
-        consumeAll(clientIp, rules);
+        String ip = resolveClientIp(request);
+        consumeAll(ip, List.of(
+                new RateLimitRule(RateLimitType.IP, ip, null, null, properties.getIpPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT, ip, contentCode, null, properties.getIpContentPerMinute()),
+                new RateLimitRule(RateLimitType.IP_CONTENT_INVITATION, ip, contentCode, invitationCode,
+                        properties.getIpContentInvitationPerMinute())));
     }
 
     public void checkExecuteRequest(HttpServletRequest request, String contentCode, String invitationCode) {
@@ -221,15 +229,22 @@ public class DrawRateLimitService {
 
         Object consumeLock = consumeLocks.get(clientIp, ignored -> new Object());
         synchronized (consumeLock) {
-            List<Bucket> activeBuckets = activeRules.stream()
-                    .map(rule -> buckets.get(rule.key(), ignored -> newBucket(rule.limit())))
-                    .toList();
+            List<RateLimitKey> keys = activeRules.stream().map(RateLimitRule::key).toList();
+            List<Bucket> activeBuckets = new ArrayList<>(keys.stream().map(buckets::getIfPresent).toList());
             long nanosToWaitForRefill = activeBuckets.stream()
+                    .filter(Objects::nonNull)
                     .mapToLong(this::nanosUntilAvailable)
                     .max()
                     .orElse(0L);
             if (nanosToWaitForRefill > 0) {
                 throw rateLimitExceeded(nanosToWaitForRefill);
+            }
+            // Only admitted requests can allocate buckets for new content or invitation keys.
+            for (int i = 0; i < keys.size(); i++) {
+                if (activeBuckets.get(i) == null) {
+                    int limit = activeRules.get(i).limit();
+                    activeBuckets.set(i, buckets.get(keys.get(i), ignored -> newBucket(limit)));
+                }
             }
             boolean consumed = activeBuckets.stream().allMatch(bucket -> bucket.tryConsume(1));
             if (!consumed) {
@@ -275,8 +290,13 @@ public class DrawRateLimitService {
         IP_CONTENT,
         IP_CONTENT_INVITATION,
         EXECUTE_IP_CONTENT,
-        VERSUS_DETAIL,
-        UNCLASSIFIED_LOOKUP,
+        VERSUS_DETAIL_IP,
+        VERSUS_DETAIL_CONTENT,
+        UNCLASSIFIED_IP,
+        UNCLASSIFIED_CONTENT,
+        VERSUS_VERIFY_IP,
+        VERSUS_VERIFY_CONTENT,
+        VERSUS_VERIFY_INVITATION,
         VERSUS_IP,
         VERSUS_CONTENT,
         VERSUS_INVITATION,
